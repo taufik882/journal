@@ -766,17 +766,27 @@ export function hitungRingkasanPerforma(daftarTransaksi, opsi = {}) {
 
     if (transaksi.status === 'Open') {
       jumlahOpen += 1
-      totalFeeEntryOpenDecimal = totalFeeEntryOpenDecimal.plus(
-        keDecimalOpsional(transaksi.fee_entry, 0, 'Fee entry')
-      )
+      const feeEntryDecimal = keDecimalOpsional(transaksi.fee_entry, 0, 'Fee entry')
+      totalFeeEntryOpenDecimal = totalFeeEntryOpenDecimal.plus(feeEntryDecimal)
 
       const nilaiModal = !isKosong(transaksi.modal_posisi)
         ? transaksi.modal_posisi
         : transaksi.modal_margin
       if (!isKosong(nilaiModal)) {
-        totalModalTerikatOpenDecimal = totalModalTerikatOpenDecimal.plus(
-          keDecimalOpsional(nilaiModal, 0, 'Modal posisi')
-        )
+        const modalDecimal = keDecimalOpsional(nilaiModal, 0, 'Modal posisi')
+        const isKriptoSpot =
+          isKosong(transaksi.modal_posisi) &&
+          String(transaksi.tipe_produk ?? '').trim().toLowerCase() === 'spot'
+
+        if (isKriptoSpot) {
+          // Net-from-Modal: modal_margin sudah mencakup fee_entry inklusif
+          const nilaiAsetBersih = modalDecimal.minus(feeEntryDecimal)
+          totalModalTerikatOpenDecimal = totalModalTerikatOpenDecimal.plus(
+            nilaiAsetBersih.lt(0) ? new Decimal(0) : nilaiAsetBersih
+          )
+        } else {
+          totalModalTerikatOpenDecimal = totalModalTerikatOpenDecimal.plus(modalDecimal)
+        }
       }
       continue
     }
