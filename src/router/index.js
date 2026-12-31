@@ -44,6 +44,12 @@ const routes = [
     meta: { butuhAuth: true },
   },
   {
+    path: '/modal',
+    name: 'modal-broker',
+    component: () => import('@/views/ModalBrokerView.vue'),
+    meta: { butuhAuth: true },
+  },
+  {
     path: '/',
     redirect: '/saham/dashboard',
   },
