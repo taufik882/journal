@@ -1,6 +1,29 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/authStore'
 
+const FALLBACK_UTAMA = '/saham/dashboard'
+
+/**
+ * Memvalidasi path tujuan pasca-login agar hanya menerima rute internal
+ * (mencegah open-redirect ke domain luar maupun loop kembali ke /login).
+ */
+export function ambilRedirectAman(rawRedirect, fallback = FALLBACK_UTAMA) {
+  const kandidat = Array.isArray(rawRedirect) ? rawRedirect[0] : rawRedirect
+  if (typeof kandidat !== 'string') {
+    return fallback
+  }
+  const bersih = kandidat.trim()
+  if (
+    !bersih.startsWith('/') ||
+    bersih.startsWith('//') ||
+    bersih.includes('\\') ||
+    /^\/login(?:[/?#]|$)/.test(bersih)
+  ) {
+    return fallback
+  }
+  return bersih
+}
+
 const routes = [
   {
     path: '/login',
@@ -44,8 +67,19 @@ const routes = [
     meta: { butuhAuth: true },
   },
   {
+    path: '/modal',
+    name: 'modal-broker',
+    component: () => import('@/views/ModalBrokerView.vue'),
+    meta: { butuhAuth: true },
+  },
+  {
     path: '/',
-    redirect: '/saham/dashboard',
+    redirect: FALLBACK_UTAMA,
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    redirect: FALLBACK_UTAMA,
   },
 ]
 
@@ -57,18 +91,22 @@ const router = createRouter({
 /**
  * Navigation guard global.
  * Setiap route dengan meta.butuhAuth akan dicek status loginnya
- * sebelum diizinkan masuk, mencegah akses langsung lewat URL
- * tanpa melalui halaman login terlebih dahulu.
+ * sebelum diizinkan masuk, sekaligus menyimpan rute tujuan awal
+ * agar pengguna kembali ke halaman yang dimaksud setelah login.
  */
 router.beforeEach((to) => {
   const authStore = useAuthStore()
 
   if (to.meta.butuhAuth && !authStore.isAuthenticated) {
-    return { name: 'login' }
+    const perluSimpanTujuan =
+      to.fullPath && to.fullPath !== '/' && to.fullPath !== FALLBACK_UTAMA
+    return perluSimpanTujuan
+      ? { name: 'login', query: { redirect: to.fullPath } }
+      : { name: 'login' }
   }
 
   if (to.name === 'login' && authStore.isAuthenticated) {
-    return { name: 'saham-dashboard' }
+    return ambilRedirectAman(to.query.redirect)
   }
 
   return true
