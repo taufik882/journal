@@ -579,8 +579,9 @@ export function ambilSpesifikasiPairForex(pair) {
 /**
  * Menghitung parameter transaksi Forex berbasis akun USD.
  * Fee per lot bersifat round-turn dan langsung dibebankan penuh pada fee_entry
- * sehingga fee_exit selalu bernilai 0. Parameter pip_value merujuk pada nilai
- * USD per pip untuk keseluruhan ukuran lot posisi yang dibuka.
+ * (dapat ditimpa melalui fee_entry_override) sehingga fee_exit selalu bernilai 0.
+ * Parameter pip_value merujuk pada nilai USD per pip untuk keseluruhan ukuran lot
+ * posisi yang dibuka.
  */
 export function hitungTransaksiForex(input = {}) {
   const spec = ambilSpesifikasiPairForex(input.pair)
@@ -620,6 +621,9 @@ export function hitungTransaksiForex(input = {}) {
       throw new Error('Modal margin harus lebih dari 0')
     }
     modalMargin = formatKeAngka(margin, DECIMAL_PLACES.usd)
+    if (new Decimal(modalMargin).lte(0)) {
+      throw new Error('Modal margin setelah pembulatan 2 desimal harus lebih dari 0')
+    }
   }
 
   let pipValue = null
@@ -629,6 +633,9 @@ export function hitungTransaksiForex(input = {}) {
       throw new Error('Pip value harus lebih dari 0')
     }
     pipValue = formatKeAngka(nilaiPip, DECIMAL_PLACES.usd)
+    if (new Decimal(pipValue).lte(0)) {
+      throw new Error('Pip value setelah pembulatan 2 desimal harus lebih dari 0')
+    }
   }
 
   const hargaEntry = keDecimal(input.harga_entry, 'Harga entry')
@@ -643,7 +650,16 @@ export function hitungTransaksiForex(input = {}) {
     throw new Error('Fee per lot tidak boleh negatif')
   }
 
-  const feeEntry = formatKeAngka(lotFinal.times(feePerLot), DECIMAL_PLACES.usd)
+  let feeEntry
+  if (!isKosong(input.fee_entry_override)) {
+    const feeOverride = keDecimal(input.fee_entry_override, 'Fee entry override')
+    if (feeOverride.lt(0)) {
+      throw new Error('Fee entry tidak boleh negatif')
+    }
+    feeEntry = formatKeAngka(feeOverride, DECIMAL_PLACES.usd)
+  } else {
+    feeEntry = formatKeAngka(lotFinal.times(feePerLot), DECIMAL_PLACES.usd)
+  }
   const swap = formatKeAngka(
     keDecimalOpsional(input.swap, 0, 'Swap'),
     DECIMAL_PLACES.usd
