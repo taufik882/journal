@@ -718,19 +718,6 @@ export const useModalBrokerStore = defineStore('modalBroker', () => {
     }
   }
 
-  /**
-   * @deprecated Wrapper kompatibilitas sementara untuk dashboard lama sebelum
-   * migrasi Gelombang 2 sampai 4 ke ambilRingkasanBroker.
-   */
-  function ambilSaldoAwal(namaBroker, instrumen, mataUang = '') {
-    const ringkasan = ambilRingkasanBroker({
-      namaBroker,
-      instrumen,
-      mataUang,
-    })
-    return ringkasan.saldoAwal
-  }
-
   function bersihkanError() {
     pesanError.value = ''
   }
@@ -749,6 +736,5 @@ export const useModalBrokerStore = defineStore('modalBroker', () => {
     updateMutasiModal,
     hitungSemuaRingkasanBroker,
     ambilRingkasanBroker,
-    ambilSaldoAwal,
   }
 })

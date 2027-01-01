@@ -327,7 +327,7 @@ const ringkasan = computed(() => forexStore.ringkasanPerforma)
 
     <template v-else>
       <div
-        v-if="statusMuatTransaksi === 'gagal' || (statusMuatConfig === 'gagal' && errorConfig)"
+        v-if="statusMuatConfig === 'gagal' && errorConfig"
         class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-lg text-xs text-[#F59E0B] flex flex-wrap items-center justify-between gap-2"
       >
         <span>

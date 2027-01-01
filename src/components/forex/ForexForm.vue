@@ -838,6 +838,24 @@ async function handleSubmit() {
       {{ errorMuatConfig }}
     </div>
 
+    <!-- Tampilkan peringatan integritas Konfigurasi_Fee agar salah ketik baris di Sheet langsung terlihat saat input -->
+    <div
+      v-if="!errorMuatConfig && configFeeStore.peringatanConfig.length > 0"
+      class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-lg text-xs text-[#F59E0B] space-y-1"
+    >
+      <p class="font-semibold">
+        Catatan integritas Konfigurasi_Fee (periksa bila broker forex tidak muncul):
+      </p>
+      <ul class="list-disc list-inside space-y-0.5 text-[#F59E0B]/90">
+        <li
+          v-for="(pesan, idx) in configFeeStore.peringatanConfig"
+          :key="`${idx}-${pesan}`"
+        >
+          {{ pesan }}
+        </li>
+      </ul>
+    </div>
+
     <div v-if="sedangMemuatEdit" class="py-12 text-center text-xs font-mono text-[#94A3B8]">
       Memuat data transaksi forex...
     </div>

@@ -505,7 +505,7 @@ describe('useModalBrokerStore', () => {
     vi.clearAllMocks()
   })
 
-  it('mengurutkan mutasi terbaru dengan tie-breaker timestamp_input dan mendukung wrapper ambilSaldoAwal', async () => {
+  it('mengurutkan mutasi terbaru dengan tie-breaker timestamp_input dan membaca saldoAwal via ambilRingkasanBroker', async () => {
     apiService.ambilDataSheet.mockResolvedValueOnce([
       {
         id_modal: 'm-1',
@@ -550,7 +550,13 @@ describe('useModalBrokerStore', () => {
       'm-2',
       'm-1',
     ])
-    expect(store.ambilSaldoAwal(' bri sekuritas ', 'Saham')).toBe(2000000)
+    // Memverifikasi normalisasi spasi serta huruf besar-kecil broker lewat kontrak kanonis
+    expect(
+      store.ambilRingkasanBroker({
+        namaBroker: ' bri sekuritas ',
+        instrumen: 'Saham',
+      }).saldoAwal
+    ).toBe(2000000)
   })
 
   it('membedakan hasil simpan sukses + reload sukses vs reload gagal (L14)', async () => {
