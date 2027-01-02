@@ -8,6 +8,8 @@ import { useModalBrokerStore } from '@/stores/modalBrokerStore'
 import { formatTanggalTampilan } from '@/utils/dateHelper'
 import { DECIMAL_PLACES, formatMataUang, keDecimal } from '@/utils/decimalHelper'
 
+const BATAS_PERINGATAN_RINGKAS = 3
+
 const forexStore = useForexStore()
 const modalBrokerStore = useModalBrokerStore()
 const configFeeStore = useConfigFeeStore()
@@ -23,6 +25,7 @@ const filterStatus = ref('Semua')
 const filterArah = ref('Semua')
 const filterBroker = ref('Semua')
 const pencarianPair = ref('')
+const peringatanTerbuka = ref(false)
 
 function isKosong(nilai) {
   return (
@@ -30,6 +33,18 @@ function isKosong(nilai) {
     nilai === undefined ||
     (typeof nilai === 'string' && nilai.trim().length === 0)
   )
+}
+
+function keDecimalAman(nilai) {
+  if (isKosong(nilai)) {
+    return null
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nilai')
+    return dec.isFinite() ? dec : null
+  } catch {
+    return null
+  }
 }
 
 function formatUsdAman(nilai) {
@@ -107,21 +122,66 @@ function ambilArahAman(arah) {
   return bersih || '-'
 }
 
+function labelArahTampilan(arah) {
+  const normal = ambilArahAman(arah)
+  if (normal === 'LONG') return 'Long'
+  if (normal === 'SHORT') return 'Short'
+  return normal
+}
+
+function kelasBadgeArah(arah) {
+  const normal = ambilArahAman(arah)
+  if (normal === 'LONG') {
+    return 'bg-profit-soft text-profit border border-profit/30'
+  }
+  if (normal === 'SHORT') {
+    return 'bg-loss-soft text-loss border border-loss/30'
+  }
+  return 'bg-surface-subtle text-text-muted border border-border'
+}
+
 function ambilStatusAman(status) {
   const bersih = String(status ?? '').trim()
   return bersih || '-'
 }
 
-function ambilNilaiAngka(nilai) {
-  if (isKosong(nilai)) {
-    return null
+function kelasWarnaNominal(nilai) {
+  const angka = keDecimalAman(nilai)
+  if (angka === null) {
+    return 'text-text-muted'
   }
-  try {
-    const dec = keDecimal(nilai, 'Nilai')
-    return dec.isFinite() ? dec.toNumber() : null
-  } catch {
-    return null
+  if (angka.isZero()) {
+    return 'text-text'
   }
+  return angka.gt(0) ? 'text-profit' : 'text-loss'
+}
+
+function kelasWarnaSaldo(nilai) {
+  const angka = keDecimalAman(nilai)
+  if (angka === null) {
+    return 'text-text-muted'
+  }
+  return angka.lt(0) ? 'text-loss' : 'text-text'
+}
+
+function kelasWarnaSwap(nilai) {
+  const angka = keDecimalAman(nilai)
+  if (angka === null || angka.isZero()) {
+    return 'text-text-muted'
+  }
+  return angka.gt(0) ? 'text-profit' : 'text-loss'
+}
+
+// Mengecek ketersediaan bidang rincian arus kas dari objek ringkasan broker
+function punyaRincianArusKas(item) {
+  return (
+    !isKosong(item?.saldoAwal) ||
+    !isKosong(item?.totalDepositBersih) ||
+    !isKosong(item?.totalWithdrawTotal) ||
+    !isKosong(item?.totalBiayaAdmin) ||
+    !isKosong(item?.totalProfitLossTerealisasi) ||
+    !isKosong(item?.totalFeeEntryOpen)
+  )
 }
 
 async function muatSemuaData() {
@@ -131,6 +191,7 @@ async function muatSemuaData() {
   errorTransaksi.value = ''
   errorModal.value = ''
   errorConfig.value = ''
+  peringatanTerbuka.value = false
 
   const [hasilTx, hasilModal, hasilConfig] = await Promise.allSettled([
     forexStore.ambilDaftarTransaksi(),
@@ -189,9 +250,7 @@ onMounted(() => {
 })
 
 const sedangMemuatAwal = computed(
-  () =>
-    statusMuatTransaksi.value === 'memuat' &&
-    !forexStore.sudahDimuat
+  () => statusMuatTransaksi.value === 'memuat' && !forexStore.sudahDimuat
 )
 
 const berhasilMuatConfig = computed(() => statusMuatConfig.value === 'sukses')
@@ -220,6 +279,16 @@ const semuaPeringatanIntegritas = computed(() => {
     ...forexStore.peringatanData,
   ]
   return Array.from(new Set(gabungan))
+})
+
+const peringatanDitampilkan = computed(() => {
+  if (
+    peringatanTerbuka.value ||
+    semuaPeringatanIntegritas.value.length <= BATAS_PERINGATAN_RINGKAS
+  ) {
+    return semuaPeringatanIntegritas.value
+  }
+  return semuaPeringatanIntegritas.value.slice(0, BATAS_PERINGATAN_RINGKAS)
 })
 
 const daftarBrokerFilter = computed(() => {
@@ -271,472 +340,767 @@ function resetFilter() {
 }
 
 const ringkasan = computed(() => forexStore.ringkasanPerforma)
+
+// Memisahkan kondisi nol sebagai Impas agar metrik netral tidak dilabeli Profit
+const statusPnlRingkasan = computed(() => {
+  const pnl = keDecimalAman(ringkasan.value?.totalProfitLoss)
+  if (pnl === null || pnl.isZero()) {
+    return {
+      label: 'Impas',
+      kelasBadge: 'bg-surface-subtle text-text-muted border border-border',
+      kelasNilai: 'text-text',
+    }
+  }
+  if (pnl.gt(0)) {
+    return {
+      label: 'Profit',
+      kelasBadge: 'bg-profit-soft text-profit border border-profit/30',
+      kelasNilai: 'text-profit',
+    }
+  }
+  return {
+    label: 'Loss',
+    kelasBadge: 'bg-loss-soft text-loss border border-loss/30',
+    kelasNilai: 'text-loss',
+  }
+})
 </script>
 
 <template>
-  <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6 text-[#F8FAFC]">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#1E293B] pb-4">
-      <div>
-        <h2 class="text-xl font-bold tracking-tight text-[#F8FAFC]">Dashboard Analitik Forex</h2>
-        <p class="text-xs text-[#94A3B8] mt-0.5">
-          Ringkasan performa terealisasi (USD), agregasi saldo broker, dan riwayat posisi tanpa harga live
+  <main class="max-w-[1360px] mx-auto px-4 lg:px-6 py-6 space-y-6 text-text">
+    <!-- Header halaman -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-border pb-4">
+      <div class="space-y-1 min-w-0">
+        <h1 class="text-[1.375rem] font-semibold leading-[1.3] tracking-[-0.01em] text-text">
+          Dashboard Analitik Forex
+        </h1>
+        <p class="text-[0.8125rem] text-text-muted">
+          Ringkasan performa terealisasi (USD), agregasi saldo broker, dan riwayat posisi tanpa harga live.
         </p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <span class="px-2 py-1 text-[11px] font-mono font-semibold rounded-badge bg-surface-subtle text-text-muted border border-border">
+          USD
+        </span>
         <button
           type="button"
-          @click="muatSemuaData"
           :disabled="statusMuatTransaksi === 'memuat'"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#1E293B] bg-[#172033] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#6366F1]/50 disabled:opacity-50 transition cursor-pointer"
+          @click="muatSemuaData"
+          class="ledger-btn ledger-btn-secondary"
         >
-          {{ statusMuatTransaksi === 'memuat' ? 'Memuat...' : 'Muat Ulang' }}
+          <span
+            v-if="statusMuatTransaksi === 'memuat'"
+            class="animate-spin h-3.5 w-3.5 border-2 border-text-muted border-t-transparent rounded-full"
+            aria-hidden="true"
+          ></span>
+          <span>{{ statusMuatTransaksi === 'memuat' ? 'Memuat...' : 'Muat Ulang' }}</span>
         </button>
         <RouterLink
           :to="{ name: 'forex-input' }"
-          class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#6366F1] hover:bg-[#6366F1]/90 text-white transition shadow-lg shadow-[#6366F1]/20"
+          class="ledger-btn ledger-btn-primary"
         >
-          + Catat Transaksi
+          + Input Forex
         </RouterLink>
       </div>
     </div>
 
-    <div v-if="sedangMemuatAwal" class="space-y-6 animate-pulse">
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div class="h-28 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
-        <div class="h-28 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
-        <div class="h-28 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
+    <!-- Kerangka muat awal statis tanpa animasi pulse -->
+    <div
+      v-if="sedangMemuatAwal"
+      role="status"
+      aria-label="Memuat dashboard analitik forex"
+      class="space-y-6"
+    >
+      <div class="ledger-panel overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-border">
+        <div v-for="n in 4" :key="`sk-kpi-${n}`" class="bg-surface p-5 space-y-2.5">
+          <div class="h-3 w-28 rounded-badge bg-surface-subtle"></div>
+          <div class="h-6 w-36 rounded-badge bg-surface-subtle"></div>
+          <div class="h-3 w-24 rounded-badge bg-row-zebra"></div>
+        </div>
       </div>
-      <div class="h-44 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
-      <div class="h-64 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div v-for="n in 2" :key="`sk-br-${n}`" class="ledger-panel p-5 space-y-4">
+          <div class="h-4 w-40 rounded-badge bg-surface-subtle"></div>
+          <div class="grid grid-cols-3 gap-4">
+            <div v-for="m in 3" :key="`sk-bm-${n}-${m}`" class="h-10 rounded-badge bg-row-zebra"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ledger-panel p-5 space-y-3">
+        <div class="h-5 w-52 rounded-badge bg-surface-subtle"></div>
+        <div v-for="n in 4" :key="`sk-tb-${n}`" class="h-9 rounded-badge bg-row-zebra"></div>
+      </div>
     </div>
 
+    <!-- Error pemuatan transaksi utama -->
     <div
       v-else-if="statusMuatTransaksi === 'gagal'"
-      class="p-6 bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-xl space-y-3"
+      role="alert"
+      class="ledger-banner ledger-banner-error flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <p class="text-sm font-semibold text-[#EF4444]">Gagal memuat data transaksi Forex</p>
-      <p class="text-xs text-[#EF4444]/90">{{ errorTransaksi }}</p>
+      <div class="space-y-0.5 min-w-0">
+        <p class="font-semibold">Gagal memuat data transaksi forex</p>
+        <p>{{ errorTransaksi }}</p>
+      </div>
       <button
         type="button"
         @click="muatSemuaData"
-        class="px-4 py-1.5 rounded-lg bg-[#EF4444]/20 hover:bg-[#EF4444]/30 text-xs font-semibold text-[#F8FAFC] transition cursor-pointer"
+        class="ledger-btn ledger-btn-secondary shrink-0"
       >
         Coba Lagi
       </button>
     </div>
 
     <template v-else>
+      <!-- Peringatan kegagalan parsial konfigurasi fee -->
       <div
         v-if="statusMuatConfig === 'gagal' && errorConfig"
-        class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-lg text-xs text-[#F59E0B] flex flex-wrap items-center justify-between gap-2"
+        role="alert"
+        class="ledger-banner ledger-banner-warning flex flex-col sm:flex-row sm:items-center justify-between gap-3"
       >
-        <span>
+        <p class="min-w-0">
           Konfigurasi fee gagal dimuat ({{ errorConfig }}). Broker aktif yang belum memiliki transaksi atau mutasi modal sementara tidak ditampilkan.
-        </span>
+        </p>
         <button
           type="button"
           @click="muatUlangConfigSaja"
-          class="px-2.5 py-1 rounded bg-[#F59E0B]/20 text-[#F8FAFC] font-medium hover:bg-[#F59E0B]/30 transition cursor-pointer"
+          class="ledger-btn ledger-btn-secondary shrink-0"
         >
           Muat Ulang Config
         </button>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div class="bg-[#172033] p-5 rounded-xl border border-[#1E293B] shadow-lg">
-          <div class="flex justify-between items-start gap-2">
-            <span class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Net Profit / Loss (Closed)
-            </span>
-            <span
-              class="px-2 py-0.5 text-[10px] font-mono font-bold rounded shrink-0"
-              :class="
-                ringkasan.totalProfitLoss >= 0
-                  ? 'bg-[#22C55E]/10 text-[#22C55E]'
-                  : 'bg-[#EF4444]/10 text-[#EF4444]'
-              "
-            >
-              {{ ringkasan.totalProfitLoss >= 0 ? 'PROFIT' : 'LOSS' }}
-            </span>
-          </div>
-          <p
-            class="text-2xl font-bold font-mono mt-3 tracking-tight"
-            :class="ringkasan.totalProfitLoss >= 0 ? 'text-[#22C55E]' : 'text-[#EF4444]'"
-          >
-            {{ formatUsdBertanda(ringkasan.totalProfitLoss) }}
-          </p>
-          <p class="text-[11px] font-mono text-[#94A3B8] mt-1">
-            {{ ringkasan.jumlahClosed }} closed | Total Swap: {{ formatUsdBertanda(forexStore.totalSwapClosed) }}
-          </p>
-        </div>
-
-        <div class="bg-[#172033] p-5 rounded-xl border border-[#1E293B] shadow-lg">
-          <div class="flex justify-between items-start gap-2">
-            <span class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Win Rate (Closed)
-            </span>
-            <span class="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-[#06B6D4]/10 text-[#06B6D4] shrink-0">
-              EKSEKUSI
-            </span>
-          </div>
-          <p class="text-2xl font-bold font-mono text-[#F8FAFC] mt-3 tracking-tight">
-            {{ ringkasan.winRate.toFixed(2) }}%
-          </p>
-          <p class="text-[11px] font-mono text-[#94A3B8] mt-1">
-            {{ ringkasan.jumlahMenang }}W / {{ ringkasan.jumlahKalah }}L / {{ ringkasan.jumlahImpas }}BE
-          </p>
-        </div>
-
-        <div class="bg-[#172033] p-5 rounded-xl border border-[#1E293B] shadow-lg">
-          <div class="flex justify-between items-start gap-2">
-            <span class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Posisi Open & Margin
-            </span>
-            <span class="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-[#6366F1]/10 text-[#6366F1] shrink-0">
-              {{ ringkasan.jumlahOpen }} OPEN
-            </span>
-          </div>
-          <p class="text-2xl font-bold font-mono text-[#F8FAFC] mt-3 tracking-tight">
-            {{ formatUsdAman(ringkasan.totalModalTerikatOpen) }}
-          </p>
-          <p class="text-[11px] font-mono text-[#94A3B8] mt-1">
-            Fee Entry Open: {{ formatUsdAman(ringkasan.totalFeeEntryOpen) }} (margin kosong = $0.00)
-          </p>
-        </div>
-      </div>
-
+      <!-- Peringatan integritas data (terlipat bila lebih dari 3 catatan) -->
       <div
         v-if="semuaPeringatanIntegritas.length > 0"
-        class="p-4 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl space-y-1.5"
+        role="status"
+        class="ledger-banner ledger-banner-warning space-y-2"
       >
-        <p class="text-xs font-semibold uppercase tracking-wider text-[#F59E0B]">
-          Catatan Integritas Data
-        </p>
-        <ul class="text-xs text-[#F59E0B]/90 list-disc list-inside space-y-0.5">
-          <li v-for="pesan in semuaPeringatanIntegritas" :key="pesan">{{ pesan }}</li>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="font-semibold">
+            Catatan Integritas Data ({{ semuaPeringatanIntegritas.length }})
+          </p>
+          <button
+            v-if="semuaPeringatanIntegritas.length > BATAS_PERINGATAN_RINGKAS"
+            type="button"
+            :aria-expanded="peringatanTerbuka ? 'true' : 'false'"
+            aria-controls="forex-peringatan-daftar"
+            @click="peringatanTerbuka = !peringatanTerbuka"
+            class="text-xs font-semibold underline hover:text-text cursor-pointer"
+          >
+            {{ peringatanTerbuka ? 'Ringkas' : `Tampilkan semua (${semuaPeringatanIntegritas.length})` }}
+          </button>
+        </div>
+        <ul id="forex-peringatan-daftar" class="text-xs list-disc list-inside space-y-0.5">
+          <li v-for="pesan in peringatanDitampilkan" :key="pesan">{{ pesan }}</li>
         </ul>
       </div>
 
-      <div class="bg-[#172033] rounded-xl border border-[#1E293B] shadow-lg overflow-hidden">
-        <div class="px-5 py-4 border-b border-[#1E293B] bg-[#0B1120]/40 flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-            Distribusi Saldo Akun Broker Forex (USD)
-          </h3>
-          <div class="flex items-center gap-3 text-[11px] font-mono">
-            <span v-if="statusMuatModal === 'sukses'" class="text-[#94A3B8]">
-              {{ breakdownBrokerForex.length }} AKUN
+      <!-- Strip 4 metrik KPI utama dalam satu panel bergaris tipis -->
+      <section aria-label="Ringkasan performa forex">
+        <div class="ledger-panel overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-border">
+          <div class="bg-surface p-5 flex flex-col justify-between gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <span class="ledger-label">Net PnL (Closed)</span>
+              <span
+                class="px-1.5 py-0.5 text-[11px] font-semibold rounded-badge shrink-0"
+                :class="statusPnlRingkasan.kelasBadge"
+              >
+                {{ statusPnlRingkasan.label }}
+              </span>
+            </div>
+            <p
+              class="text-[1.25rem] sm:text-[1.375rem] font-semibold leading-tight tracking-[-0.01em] ledger-num"
+              :class="statusPnlRingkasan.kelasNilai"
+            >
+              {{ formatUsdBertanda(ringkasan.totalProfitLoss) }}
+            </p>
+            <p class="text-xs text-text-muted ledger-num">
+              {{ ringkasan.jumlahClosed }} posisi closed, swap {{ formatUsdBertanda(forexStore.totalSwapClosed) }}
+            </p>
+          </div>
+
+          <div class="bg-surface p-5 flex flex-col justify-between gap-2">
+            <span class="ledger-label">Win Rate (Closed)</span>
+            <p class="text-[1.25rem] sm:text-[1.375rem] font-semibold leading-tight tracking-[-0.01em] ledger-num text-text">
+              {{ Number(ringkasan.winRate ?? 0).toFixed(2) }}%
+            </p>
+            <p class="text-xs text-text-muted">
+              {{ ringkasan.jumlahMenang }} menang, {{ ringkasan.jumlahKalah }} kalah, {{ ringkasan.jumlahImpas }} impas
+            </p>
+          </div>
+
+          <div class="bg-surface p-5 flex flex-col justify-between gap-2">
+            <span class="ledger-label">Margin Terikat Open</span>
+            <p class="text-[1.25rem] sm:text-[1.375rem] font-semibold leading-tight tracking-[-0.01em] ledger-num text-text">
+              {{ formatUsdAman(ringkasan.totalModalTerikatOpen) }}
+            </p>
+            <p class="text-xs text-text-muted ledger-num">
+              {{ ringkasan.jumlahOpen }} posisi open (margin kosong = $0.00)
+            </p>
+          </div>
+
+          <div class="bg-surface p-5 flex flex-col justify-between gap-2">
+            <span class="ledger-label">Fee Entry Open</span>
+            <p class="text-[1.25rem] sm:text-[1.375rem] font-semibold leading-tight tracking-[-0.01em] ledger-num text-text">
+              {{ formatUsdAman(ringkasan.totalFeeEntryOpen) }}
+            </p>
+            <p class="text-xs text-text-muted">
+              Tercatat untuk posisi masih open
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Distribusi saldo & kas per broker forex -->
+      <section class="space-y-3" aria-labelledby="forex-broker-judul">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="forex-broker-judul" class="text-[0.9375rem] font-semibold text-text">
+            Distribusi Saldo Akun Broker Forex
+          </h2>
+          <div class="flex items-center gap-3 text-xs">
+            <span v-if="statusMuatModal === 'sukses'" class="ledger-num text-text-muted">
+              {{ breakdownBrokerForex.length }} akun
             </span>
             <RouterLink
               :to="{ name: 'modal-broker' }"
-              class="text-[#06B6D4] hover:underline font-sans font-medium"
+              class="font-semibold text-accent hover:text-accent-hover hover:underline"
             >
               Kelola Modal
             </RouterLink>
           </div>
         </div>
 
-        <div v-if="statusMuatModal === 'memuat'" class="p-6 text-center text-xs font-mono text-[#94A3B8]">
+        <div
+          v-if="statusMuatModal === 'memuat'"
+          role="status"
+          class="ledger-panel p-6 text-center text-xs text-text-muted"
+        >
           Memuat ringkasan modal broker...
         </div>
 
         <div
           v-else-if="statusMuatModal === 'gagal'"
-          class="p-5 bg-[#EF4444]/10 text-xs text-[#EF4444] flex flex-wrap items-center justify-between gap-3"
+          role="alert"
+          class="ledger-banner ledger-banner-error flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
-          <span>Gagal memuat data Modal_Broker: {{ errorModal }}</span>
+          <span class="min-w-0">Gagal memuat data Modal_Broker: {{ errorModal }}</span>
           <button
             type="button"
             @click="muatUlangModalSaja"
-            class="px-3 py-1 rounded bg-[#EF4444]/20 hover:bg-[#EF4444]/30 text-[#F8FAFC] font-medium transition cursor-pointer"
+            class="ledger-btn ledger-btn-secondary shrink-0"
           >
             Muat Ulang Modal
           </button>
         </div>
 
-        <div v-else class="overflow-x-auto">
-          <table class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-[#1E293B] bg-[#0B1120]/20 text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                <th class="py-3 px-5">Broker</th>
-                <th class="py-3 px-5 text-right">Saldo Terealisasi</th>
-                <th class="py-3 px-5 text-right">Modal Terikat Open</th>
-                <th class="py-3 px-5 text-right">Kas Tersedia</th>
-                <th class="py-3 px-5 text-right">Open / Closed</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-[#1E293B]/60 text-xs font-mono">
-              <tr
-                v-for="item in breakdownBrokerForex"
-                :key="item.kunci"
-                class="hover:bg-[#1E293B]/40 transition-colors"
-              >
-                <td class="py-3 px-5 font-sans font-semibold text-[#F8FAFC]">
+        <div
+          v-else-if="breakdownBrokerForex.length > 0"
+          class="grid grid-cols-1 lg:grid-cols-2 gap-4"
+        >
+          <article
+            v-for="item in breakdownBrokerForex"
+            :key="item.kunci"
+            class="ledger-panel overflow-hidden"
+          >
+            <div class="px-5 py-3 bg-surface-subtle/70 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <h3 class="text-[0.9375rem] font-semibold text-text truncate">
                   {{ item.nama_broker }}
-                </td>
-                <td class="py-3 px-5 text-right text-[#F8FAFC]">
+                </h3>
+                <span class="px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded-badge bg-surface border border-border text-text-muted shrink-0">
+                  {{ item.mata_uang }}
+                </span>
+              </div>
+              <div class="flex items-center gap-3 text-xs ledger-num text-text-muted shrink-0">
+                <span>{{ item.jumlahOpen }} Open</span>
+                <span>{{ item.jumlahClosed }} Closed</span>
+              </div>
+            </div>
+
+            <!-- 3 metrik saldo utama dalam satu pita datar -->
+            <div
+              class="grid grid-cols-1 sm:grid-cols-3 gap-px bg-border"
+              :class="punyaRincianArusKas(item) ? 'border-b border-border' : ''"
+            >
+              <div class="bg-surface px-5 py-3.5">
+                <p class="ledger-label">Saldo Terealisasi</p>
+                <p
+                  class="text-[0.9375rem] font-semibold ledger-num mt-1"
+                  :class="kelasWarnaSaldo(item.saldoTerealisasi)"
+                >
                   {{ formatUsdAman(item.saldoTerealisasi) }}
-                </td>
-                <td class="py-3 px-5 text-right text-[#94A3B8]">
+                </p>
+              </div>
+
+              <div class="bg-surface px-5 py-3.5">
+                <p class="ledger-label">Modal Terikat Open</p>
+                <p class="text-[0.9375rem] font-semibold ledger-num mt-1 text-text">
                   {{ formatUsdAman(item.modalTerikatOpen) }}
-                </td>
-                <td
-                  class="py-3 px-5 text-right font-bold"
-                  :class="item.kasTersedia >= 0 ? 'text-[#22C55E]' : 'text-[#EF4444]'"
+                </p>
+              </div>
+
+              <div class="bg-surface px-5 py-3.5">
+                <p class="ledger-label">Kas Tersedia</p>
+                <p
+                  class="text-[0.9375rem] font-semibold ledger-num mt-1"
+                  :class="kelasWarnaSaldo(item.kasTersedia)"
                 >
                   {{ formatUsdAman(item.kasTersedia) }}
-                </td>
-                <td class="py-3 px-5 text-right text-[#94A3B8]">
-                  {{ item.jumlahOpen }} / {{ item.jumlahClosed }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                </p>
+              </div>
+            </div>
 
-          <div
-            v-if="breakdownBrokerForex.length === 0"
-            class="p-8 text-center text-xs text-[#94A3B8] font-mono"
-          >
-            BELUM ADA DATA MODAL ATAU BROKER FOREX
-          </div>
+            <!-- Rincian arus kas dari objek ringkasan broker bila tersedia -->
+            <dl
+              v-if="punyaRincianArusKas(item)"
+              class="px-5 py-3.5 bg-row-zebra/60 grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-2.5 text-xs"
+            >
+              <div>
+                <dt class="text-text-muted">Saldo Awal</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">
+                  {{ formatUsdAman(item.saldoAwal) }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-text-muted">Deposit Bersih</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">
+                  {{ formatUsdAman(item.totalDepositBersih) }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-text-muted">Withdraw (+Admin)</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">
+                  {{ formatUsdAman(item.totalWithdrawTotal) }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-text-muted">Total Biaya Admin</dt>
+                <dd class="ledger-num font-medium text-text-muted mt-0.5">
+                  {{ formatUsdAman(item.totalBiayaAdmin) }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-text-muted">PnL Closed (Net)</dt>
+                <dd
+                  class="ledger-num font-semibold mt-0.5"
+                  :class="kelasWarnaNominal(item.totalProfitLossTerealisasi)"
+                >
+                  {{ formatUsdBertanda(item.totalProfitLossTerealisasi) }}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-text-muted">Fee Entry Open</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">
+                  {{ formatUsdAman(item.totalFeeEntryOpen) }}
+                </dd>
+              </div>
+            </dl>
+          </article>
         </div>
-      </div>
 
-      <div class="bg-[#172033] rounded-xl border border-[#1E293B] shadow-lg overflow-hidden">
-        <div class="px-5 py-4 border-b border-[#1E293B] bg-[#0B1120]/40 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Jurnal Riwayat Transaksi Forex
-            </h3>
-            <span class="text-[11px] font-mono text-[#94A3B8]">
+        <div
+          v-else
+          class="ledger-panel p-8 text-center text-[0.8125rem] text-text-muted"
+        >
+          Belum ada data modal atau broker forex terdaftar.
+        </div>
+      </section>
+
+      <!-- Jurnal riwayat transaksi forex -->
+      <section class="ledger-panel overflow-hidden" aria-labelledby="forex-riwayat-judul">
+        <div class="px-5 py-3.5 border-b border-border bg-surface-subtle/50 space-y-3">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 id="forex-riwayat-judul" class="text-[0.9375rem] font-semibold text-text">
+              Riwayat Transaksi Forex
+            </h2>
+            <span class="text-xs ledger-num text-text-muted shrink-0">
               Menampilkan {{ transaksiTerfilter.length }} dari {{ forexStore.daftarTransaksi.length }} entri
             </span>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-            <select
-              v-model="filterStatus"
-              aria-label="Filter status posisi"
-              class="bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-1.5 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#6366F1]"
-            >
-              <option value="Semua">Semua Status</option>
-              <option value="Open">Open</option>
-              <option value="Closed">Closed</option>
-            </select>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[150px_140px_minmax(150px,1fr)_minmax(180px,1.2fr)_auto] gap-2.5 items-end">
+            <div class="space-y-1">
+              <label for="forex-filter-status" class="block text-[11px] font-medium text-text-muted">
+                Status
+              </label>
+              <select
+                id="forex-filter-status"
+                v-model="filterStatus"
+                aria-label="Filter status posisi"
+                class="ledger-input"
+              >
+                <option value="Semua">Semua Status</option>
+                <option value="Open">Open</option>
+                <option value="Closed">Closed</option>
+              </select>
+            </div>
 
-            <select
-              v-model="filterArah"
-              aria-label="Filter arah posisi"
-              class="bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-1.5 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#6366F1]"
-            >
-              <option value="Semua">Semua Arah</option>
-              <option value="Long">Long</option>
-              <option value="Short">Short</option>
-            </select>
+            <div class="space-y-1">
+              <label for="forex-filter-arah" class="block text-[11px] font-medium text-text-muted">
+                Arah
+              </label>
+              <select
+                id="forex-filter-arah"
+                v-model="filterArah"
+                aria-label="Filter arah posisi"
+                class="ledger-input"
+              >
+                <option value="Semua">Semua Arah</option>
+                <option value="Long">Long</option>
+                <option value="Short">Short</option>
+              </select>
+            </div>
 
-            <select
-              v-model="filterBroker"
-              aria-label="Filter broker forex"
-              class="bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-1.5 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#6366F1]"
-            >
-              <option value="Semua">Semua Broker</option>
-              <option v-for="nama in daftarBrokerFilter" :key="nama" :value="nama">
-                {{ nama }}
-              </option>
-            </select>
+            <div class="space-y-1">
+              <label for="forex-filter-broker" class="block text-[11px] font-medium text-text-muted">
+                Broker
+              </label>
+              <select
+                id="forex-filter-broker"
+                v-model="filterBroker"
+                aria-label="Filter broker forex"
+                class="ledger-input"
+              >
+                <option value="Semua">Semua Broker</option>
+                <option v-for="nama in daftarBrokerFilter" :key="nama" :value="nama">
+                  {{ nama }}
+                </option>
+              </select>
+            </div>
 
-            <input
-              v-model="pencarianPair"
-              type="text"
-              placeholder="Cari pair (mis. EURUSD)"
-              aria-label="Cari simbol pair"
-              class="bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-1.5 text-xs text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:border-[#6366F1] font-mono uppercase"
-            />
+            <div class="space-y-1">
+              <label for="forex-cari-pair" class="block text-[11px] font-medium text-text-muted">
+                Pair
+              </label>
+              <input
+                id="forex-cari-pair"
+                v-model="pencarianPair"
+                type="text"
+                placeholder="Cari pair (mis. EURUSD)"
+                aria-label="Cari simbol pair"
+                class="ledger-input font-mono uppercase placeholder:font-sans placeholder:normal-case"
+              />
+            </div>
 
             <button
               type="button"
-              @click="resetFilter"
               :disabled="!adaFilterAktif"
-              class="px-3 py-1.5 rounded-lg border border-[#1E293B] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#6366F1]/50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              @click="resetFilter"
+              class="ledger-btn ledger-btn-secondary w-full lg:w-auto whitespace-nowrap"
             >
               Reset Filter
             </button>
           </div>
         </div>
 
-        <div class="overflow-x-auto">
-          <table class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-[#1E293B] bg-[#0B1120]/20 text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                <th class="py-3 px-4">Tanggal</th>
-                <th class="py-3 px-4">Pair & Broker</th>
-                <th class="py-3 px-4">Arah / Status</th>
-                <th class="py-3 px-4">Lot & Harga</th>
-                <th class="py-3 px-4 text-right">Fee / Swap / Margin</th>
-                <th class="py-3 px-4 text-right">Net PnL & RRR</th>
-                <th class="py-3 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-[#1E293B]/60 text-xs font-mono">
-              <tr
-                v-for="(tx, idx) in transaksiTerfilter"
-                :key="tx.id_transaksi || `row-${idx}`"
-                class="hover:bg-[#1E293B]/40 transition-colors align-top"
-              >
-                <td class="py-3 px-4 text-[#94A3B8] whitespace-nowrap">
-                  {{ formatTanggalAman(tx.tanggal) }}
-                </td>
+        <!-- Tampilan kosong -->
+        <div
+          v-if="transaksiTerfilter.length === 0"
+          class="p-10 text-center space-y-2"
+        >
+          <p class="text-[0.8125rem] font-semibold text-text">
+            {{
+              forexStore.daftarTransaksi.length === 0
+                ? 'Belum ada transaksi forex tercatat'
+                : 'Tidak ada transaksi yang sesuai filter'
+            }}
+          </p>
+          <p class="text-xs text-text-muted">
+            {{
+              forexStore.daftarTransaksi.length === 0
+                ? 'Catat posisi pertama lewat tombol Input Forex.'
+                : 'Ubah filter status, arah, broker, atau kata kunci pair untuk menampilkan data.'
+            }}
+          </p>
+          <div v-if="adaFilterAktif" class="pt-1">
+            <button
+              type="button"
+              @click="resetFilter"
+              class="ledger-btn ledger-btn-secondary"
+            >
+              Reset Filter
+            </button>
+          </div>
+        </div>
 
-                <td class="py-3 px-4">
-                  <span class="px-1.5 py-0.5 rounded bg-[#0B1120] border border-[#1E293B] text-[#06B6D4] font-bold">
-                    {{ tx.pair || '-' }}
-                  </span>
-                  <p class="text-[11px] font-sans text-[#94A3B8] mt-1">
-                    {{ tx.broker || '-' }}
-                  </p>
-                  <p
-                    v-if="tx.catatan"
-                    :title="String(tx.catatan)"
-                    class="text-[10px] font-sans text-[#94A3B8]/80 mt-0.5 max-w-[180px] truncate"
-                  >
-                    {{ tx.catatan }}
-                  </p>
-                </td>
+        <template v-else>
+          <!-- Tabel padat desktop dan tablet -->
+          <div class="hidden md:block overflow-x-auto">
+            <table class="w-full min-w-[940px] text-left border-collapse">
+              <thead>
+                <tr class="border-b border-border bg-surface-subtle/70 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                  <th scope="col" class="py-2.5 px-4">Tanggal</th>
+                  <th scope="col" class="py-2.5 px-4">Pair &amp; Broker</th>
+                  <th scope="col" class="py-2.5 px-4">Arah / Status</th>
+                  <th scope="col" class="py-2.5 px-4">Lot &amp; Harga</th>
+                  <th scope="col" class="py-2.5 px-4 text-right">Fee / Swap / Margin</th>
+                  <th scope="col" class="py-2.5 px-4 text-right">Net PnL &amp; RRR</th>
+                  <th scope="col" class="py-2.5 px-4 text-center">Aksi</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border/70 text-[0.8125rem]">
+                <tr
+                  v-for="(tx, idx) in transaksiTerfilter"
+                  :key="tx.id_transaksi || `row-${idx}`"
+                  class="even:bg-row-zebra/50 hover:bg-surface-subtle/80 transition-colors align-top"
+                >
+                  <td class="py-3 px-4 ledger-num text-xs text-text-muted whitespace-nowrap">
+                    {{ formatTanggalAman(tx.tanggal) }}
+                  </td>
 
-                <td class="py-3 px-4 whitespace-nowrap space-y-1">
-                  <div>
+                  <td class="py-3 px-4 max-w-[200px]">
+                    <span class="inline-block px-1.5 py-0.5 rounded-badge bg-surface-subtle border border-border font-mono font-semibold text-xs text-text">
+                      {{ tx.pair || '-' }}
+                    </span>
+                    <p class="text-xs font-medium text-text mt-1 truncate">
+                      {{ tx.broker || '-' }}
+                    </p>
+                    <p
+                      v-if="tx.catatan"
+                      :title="String(tx.catatan)"
+                      class="text-xs text-text-muted mt-0.5 truncate"
+                    >
+                      {{ tx.catatan }}
+                    </p>
+                  </td>
+
+                  <td class="py-3 px-4 whitespace-nowrap space-y-1">
+                    <div>
+                      <span
+                        class="inline-block px-1.5 py-0.5 text-[11px] rounded-badge font-semibold"
+                        :class="kelasBadgeArah(tx.arah)"
+                      >
+                        {{ labelArahTampilan(tx.arah) }}
+                      </span>
+                    </div>
+                    <div>
+                      <span
+                        class="inline-block px-1.5 py-0.5 text-[11px] rounded-badge font-semibold border"
+                        :class="
+                          ambilStatusAman(tx.status) === 'Open'
+                            ? 'bg-accent-soft text-info border-accent/25'
+                            : 'bg-surface-subtle text-text-muted border-border'
+                        "
+                      >
+                        {{ ambilStatusAman(tx.status) }}
+                      </span>
+                    </div>
+                  </td>
+
+                  <td class="py-3 px-4 ledger-num whitespace-nowrap">
+                    <p class="font-medium text-text">
+                      {{ formatAngkaAman(tx.lot, 2) }} lot
+                      <span v-if="!isKosong(tx.contract_size)" class="text-[11px] text-text-muted font-normal">
+                        (CS {{ formatAngkaAman(tx.contract_size, 4) }})
+                      </span>
+                    </p>
+                    <p class="text-xs text-text-muted mt-0.5">
+                      Entry {{ formatAngkaAman(tx.harga_entry, DECIMAL_PLACES.forex) }}
+                      <span v-if="ambilStatusAman(tx.status) === 'Closed'">
+                        &rarr; {{ formatAngkaAman(tx.harga_exit, DECIMAL_PLACES.forex) }}
+                      </span>
+                    </p>
+                    <p class="text-[11px] text-text-muted mt-0.5">
+                      SL {{ formatAngkaAman(tx.stop_loss, DECIMAL_PLACES.forex) }} | TP {{ formatAngkaAman(tx.take_profit, DECIMAL_PLACES.forex) }}
+                    </p>
+                  </td>
+
+                  <td class="py-3 px-4 text-right ledger-num whitespace-nowrap">
+                    <p class="text-text">Fee: {{ formatUsdAman(tx.fee_entry) }}</p>
+                    <p class="text-xs mt-0.5" :class="kelasWarnaSwap(tx.swap)">
+                      Swap: {{ isKosong(tx.swap) ? '$0.00' : formatUsdBertanda(tx.swap) }}
+                    </p>
+                    <p class="text-[11px] text-text-muted mt-0.5">
+                      Margin: {{ isKosong(tx.modal_margin) ? '-' : formatUsdAman(tx.modal_margin) }}
+                    </p>
+                  </td>
+
+                  <td class="py-3 px-4 text-right ledger-num whitespace-nowrap">
+                    <template v-if="ambilStatusAman(tx.status) === 'Closed'">
+                      <p class="font-semibold" :class="kelasWarnaNominal(tx.profit_loss_nominal)">
+                        {{ formatUsdBertanda(tx.profit_loss_nominal) }}
+                      </p>
+                      <p
+                        v-if="formatPersenBertanda(tx.profit_loss_persen)"
+                        class="text-[11px] text-text-muted mt-0.5"
+                      >
+                        {{ formatPersenBertanda(tx.profit_loss_persen) }} margin
+                      </p>
+                    </template>
+                    <template v-else>
+                      <p class="text-xs font-sans font-medium text-info">Menunggu tutup</p>
+                    </template>
+                    <p class="text-[11px] text-text-muted mt-0.5">
+                      RRR 1 : {{ formatAngkaAman(tx.risk_reward_ratio, 2) }}
+                    </p>
+                  </td>
+
+                  <td class="py-3 px-4 text-center whitespace-nowrap">
+                    <div v-if="tx.id_transaksi" class="inline-flex items-center gap-1.5">
+                      <RouterLink
+                        v-if="ambilStatusAman(tx.status) === 'Open'"
+                        :to="{
+                          name: 'forex-input',
+                          query: { edit: tx.id_transaksi, aksi: 'tutup' },
+                        }"
+                        :aria-label="`Tutup posisi ${tx.pair || 'forex'} ${formatTanggalAman(tx.tanggal)}`"
+                        class="px-2.5 py-1 rounded-control bg-accent-soft border border-accent/30 text-xs font-semibold text-accent hover:bg-accent hover:text-surface transition-colors"
+                      >
+                        Tutup
+                      </RouterLink>
+                      <RouterLink
+                        :to="{
+                          name: 'forex-input',
+                          query: { edit: tx.id_transaksi },
+                        }"
+                        :aria-label="`Edit transaksi ${tx.pair || 'forex'} ${formatTanggalAman(tx.tanggal)}`"
+                        class="px-2.5 py-1 rounded-control bg-surface border border-border-strong/60 text-xs font-semibold text-text hover:bg-surface-subtle transition-colors"
+                      >
+                        Edit
+                      </RouterLink>
+                    </div>
+                    <span v-else class="text-xs text-text-muted">-</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Tumpukan kartu ringkas untuk layar mobile -->
+          <ul class="md:hidden divide-y divide-border">
+            <li
+              v-for="(tx, idx) in transaksiTerfilter"
+              :key="tx.id_transaksi || `card-${idx}`"
+              class="p-4 space-y-3 odd:bg-surface even:bg-row-zebra/40"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div class="space-y-1 min-w-0">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="px-1.5 py-0.5 rounded-badge bg-surface-subtle border border-border font-mono font-semibold text-xs text-text">
+                      {{ tx.pair || '-' }}
+                    </span>
                     <span
-                      class="px-2 py-0.5 text-[10px] rounded font-bold"
+                      class="px-1.5 py-0.5 text-[11px] rounded-badge font-semibold"
+                      :class="kelasBadgeArah(tx.arah)"
+                    >
+                      {{ labelArahTampilan(tx.arah) }}
+                    </span>
+                    <span
+                      class="px-1.5 py-0.5 text-[11px] rounded-badge font-semibold border"
                       :class="
-                        ambilArahAman(tx.arah) === 'LONG'
-                          ? 'bg-[#22C55E]/10 text-[#22C55E]'
-                          : ambilArahAman(tx.arah) === 'SHORT'
-                            ? 'bg-[#EF4444]/10 text-[#EF4444]'
-                            : 'bg-[#1E293B] text-[#94A3B8]'
+                        ambilStatusAman(tx.status) === 'Open'
+                          ? 'bg-accent-soft text-info border-accent/25'
+                          : 'bg-surface-subtle text-text-muted border-border'
                       "
                     >
-                      {{ ambilArahAman(tx.arah) }}
+                      {{ ambilStatusAman(tx.status) }}
                     </span>
                   </div>
-                  <div>
-                    <span
-                      class="px-2 py-0.5 text-[10px] rounded font-bold"
-                      :class="
-                        ambilStatusAman(tx.status) === 'Closed'
-                          ? 'bg-[#6366F1]/10 text-[#6366F1]'
-                          : 'bg-[#06B6D4]/10 text-[#06B6D4]'
-                      "
-                    >
-                      {{ ambilStatusAman(tx.status).toUpperCase() }}
-                    </span>
-                  </div>
-                </td>
+                  <p class="text-xs text-text-muted truncate">
+                    <span class="ledger-num">{{ formatTanggalAman(tx.tanggal) }}</span>
+                    <span> / </span>
+                    <span class="text-text font-medium">{{ tx.broker || '-' }}</span>
+                  </p>
+                </div>
 
-                <td class="py-3 px-4 whitespace-nowrap">
-                  <p class="text-[#F8FAFC] font-semibold">
-                    {{ formatAngkaAman(tx.lot, 2) }} lot
-                    <span v-if="!isKosong(tx.contract_size)" class="text-[10px] text-[#94A3B8] font-normal">
-                      (CS {{ formatAngkaAman(tx.contract_size, 4) }})
-                    </span>
-                  </p>
-                  <p class="text-[11px] text-[#94A3B8] mt-0.5">
-                    Entry {{ formatAngkaAman(tx.harga_entry, DECIMAL_PLACES.forex) }}
-                    <span v-if="ambilStatusAman(tx.status) === 'Closed'">
-                      -> {{ formatAngkaAman(tx.harga_exit, DECIMAL_PLACES.forex) }}
-                    </span>
-                  </p>
-                  <p class="text-[10px] text-[#94A3B8]/80 mt-0.5">
-                    SL {{ formatAngkaAman(tx.stop_loss, DECIMAL_PLACES.forex) }} | TP {{ formatAngkaAman(tx.take_profit, DECIMAL_PLACES.forex) }}
-                  </p>
-                </td>
-
-                <td class="py-3 px-4 text-right whitespace-nowrap">
-                  <p class="text-[#F8FAFC]">Fee: {{ formatUsdAman(tx.fee_entry) }}</p>
-                  <p
-                    class="text-[11px] mt-0.5"
-                    :class="
-                      (ambilNilaiAngka(tx.swap) ?? 0) > 0
-                        ? 'text-[#22C55E]'
-                        : (ambilNilaiAngka(tx.swap) ?? 0) < 0
-                          ? 'text-[#EF4444]'
-                          : 'text-[#94A3B8]'
-                    "
-                  >
-                    Swap: {{ isKosong(tx.swap) ? '$0.00' : formatUsdBertanda(tx.swap) }}
-                  </p>
-                  <p class="text-[10px] text-[#94A3B8] mt-0.5">
-                    Margin: {{ isKosong(tx.modal_margin) ? '-' : formatUsdAman(tx.modal_margin) }}
-                  </p>
-                </td>
-
-                <td class="py-3 px-4 text-right whitespace-nowrap">
+                <div class="text-right ledger-num shrink-0">
                   <template v-if="ambilStatusAman(tx.status) === 'Closed'">
                     <p
-                      class="font-bold"
-                      :class="
-                        ambilNilaiAngka(tx.profit_loss_nominal) === null
-                          ? 'text-[#94A3B8]'
-                          : ambilNilaiAngka(tx.profit_loss_nominal) >= 0
-                            ? 'text-[#22C55E]'
-                            : 'text-[#EF4444]'
-                      "
+                      class="text-[0.8125rem] font-semibold"
+                      :class="kelasWarnaNominal(tx.profit_loss_nominal)"
                     >
                       {{ formatUsdBertanda(tx.profit_loss_nominal) }}
                     </p>
                     <p
                       v-if="formatPersenBertanda(tx.profit_loss_persen)"
-                      class="text-[10px] text-[#94A3B8] mt-0.5"
+                      class="text-[11px] text-text-muted"
                     >
                       {{ formatPersenBertanda(tx.profit_loss_persen) }} margin
                     </p>
                   </template>
                   <template v-else>
-                    <p class="text-[#06B6D4] text-[11px] font-semibold">Menunggu Tutup</p>
+                    <p class="text-xs font-sans font-medium text-info">Menunggu tutup</p>
                   </template>
-                  <p class="text-[10px] text-[#06B6D4] mt-0.5">
+                  <p class="text-[11px] text-text-muted mt-0.5">
                     RRR 1 : {{ formatAngkaAman(tx.risk_reward_ratio, 2) }}
                   </p>
-                </td>
+                </div>
+              </div>
 
-                <td class="py-3 px-4 text-right whitespace-nowrap">
-                  <div v-if="tx.id_transaksi" class="inline-flex items-center gap-1.5 font-sans">
-                    <RouterLink
-                      v-if="ambilStatusAman(tx.status) === 'Open'"
-                      :to="{
-                        name: 'forex-input',
-                        query: { edit: tx.id_transaksi, aksi: 'tutup' },
-                      }"
-                      class="px-2.5 py-1 rounded bg-[#06B6D4]/15 border border-[#06B6D4]/30 text-[#06B6D4] hover:bg-[#06B6D4]/25 text-[11px] font-semibold transition"
-                    >
-                      Tutup
-                    </RouterLink>
-                    <RouterLink
-                      :to="{
-                        name: 'forex-input',
-                        query: { edit: tx.id_transaksi },
-                      }"
-                      class="px-2.5 py-1 rounded border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#6366F1]/50 text-[11px] font-medium transition"
-                    >
-                      Edit
-                    </RouterLink>
-                  </div>
-                  <span v-else class="text-[10px] text-[#94A3B8]">-</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+              <dl class="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                <div>
+                  <dt class="text-text-muted">Lot</dt>
+                  <dd class="ledger-num text-text mt-0.5">
+                    {{ formatAngkaAman(tx.lot, 2) }} lot
+                    <span v-if="!isKosong(tx.contract_size)" class="block text-[11px] text-text-muted">
+                      CS {{ formatAngkaAman(tx.contract_size, 4) }}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-text-muted">Entry / Exit</dt>
+                  <dd class="ledger-num text-text mt-0.5">
+                    {{ formatAngkaAman(tx.harga_entry, DECIMAL_PLACES.forex) }}
+                    <span v-if="ambilStatusAman(tx.status) === 'Closed'" class="text-text-muted">
+                      &rarr; {{ formatAngkaAman(tx.harga_exit, DECIMAL_PLACES.forex) }}
+                    </span>
+                    <span class="block text-[11px] text-text-muted">
+                      SL {{ formatAngkaAman(tx.stop_loss, DECIMAL_PLACES.forex) }} | TP {{ formatAngkaAman(tx.take_profit, DECIMAL_PLACES.forex) }}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-text-muted">Fee / Swap</dt>
+                  <dd class="ledger-num text-text mt-0.5">
+                    Fee: {{ formatUsdAman(tx.fee_entry) }}
+                    <span class="block text-[11px]" :class="kelasWarnaSwap(tx.swap)">
+                      Swap: {{ isKosong(tx.swap) ? '$0.00' : formatUsdBertanda(tx.swap) }}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-text-muted">Margin</dt>
+                  <dd class="ledger-num text-text mt-0.5">
+                    {{ isKosong(tx.modal_margin) ? '-' : formatUsdAman(tx.modal_margin) }}
+                  </dd>
+                </div>
+              </dl>
 
-          <div
-            v-if="transaksiTerfilter.length === 0"
-            class="p-8 text-center text-xs text-[#94A3B8] font-mono"
-          >
-            {{
-              forexStore.daftarTransaksi.length === 0
-                ? 'BELUM ADA TRANSAKSI FOREX TERCATAT'
-                : 'TIDAK ADA TRANSAKSI YANG SESUAI FILTER'
-            }}
-          </div>
-        </div>
-      </div>
+              <p v-if="tx.catatan" class="text-xs text-text-muted break-words">
+                {{ tx.catatan }}
+              </p>
+
+              <div v-if="tx.id_transaksi" class="flex items-center justify-end gap-2 pt-1">
+                <RouterLink
+                  v-if="ambilStatusAman(tx.status) === 'Open'"
+                  :to="{
+                    name: 'forex-input',
+                    query: { edit: tx.id_transaksi, aksi: 'tutup' },
+                  }"
+                  :aria-label="`Tutup posisi ${tx.pair || 'forex'} ${formatTanggalAman(tx.tanggal)}`"
+                  class="px-3 py-1.5 rounded-control bg-accent-soft border border-accent/30 text-xs font-semibold text-accent hover:bg-accent hover:text-surface transition-colors"
+                >
+                  Tutup
+                </RouterLink>
+                <RouterLink
+                  :to="{
+                    name: 'forex-input',
+                    query: { edit: tx.id_transaksi },
+                  }"
+                  :aria-label="`Edit transaksi ${tx.pair || 'forex'} ${formatTanggalAman(tx.tanggal)}`"
+                  class="px-3 py-1.5 rounded-control bg-surface border border-border-strong/60 text-xs font-semibold text-text hover:bg-surface-subtle transition-colors"
+                >
+                  Edit
+                </RouterLink>
+              </div>
+            </li>
+          </ul>
+        </template>
+      </section>
     </template>
-  </div>
+  </main>
 </template>
