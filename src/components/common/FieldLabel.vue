@@ -17,6 +17,7 @@ defineProps({
 })
 
 const containerRef = ref(null)
+const buttonRef = ref(null)
 const tampilkanKeterangan = ref(false)
 const tooltipId = useId()
 
@@ -26,6 +27,36 @@ function toggleKeterangan() {
 
 function tutupKeterangan() {
   tampilkanKeterangan.value = false
+}
+
+function handleFocus(event) {
+  // Membuka tooltip otomatis hanya pada navigasi keyboard agar tidak bentrok dengan klik mouse/sentuh
+  if (event.currentTarget?.matches?.(':focus-visible')) {
+    tampilkanKeterangan.value = true
+  }
+}
+
+function handleFocusOut(event) {
+  if (!tampilkanKeterangan.value || !containerRef.value) {
+    return
+  }
+  if (event.relatedTarget && containerRef.value.contains(event.relatedTarget)) {
+    return
+  }
+  tutupKeterangan()
+}
+
+function handleMouseLeave() {
+  // Pertahankan tooltip saat masih difokuskan melalui keyboard
+  if (
+    typeof document !== 'undefined' &&
+    buttonRef.value &&
+    document.activeElement === buttonRef.value &&
+    buttonRef.value.matches?.(':focus-visible')
+  ) {
+    return
+  }
+  tutupKeterangan()
 }
 
 function handleKlikLuar(event) {
@@ -61,27 +92,44 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="containerRef"
-    class="relative flex items-center justify-between mb-1"
-    @mouseleave="tutupKeterangan"
+    class="relative flex items-center justify-between gap-2 mb-1"
+    @mouseleave="handleMouseLeave"
+    @focusout="handleFocusOut"
   >
     <label
       :for="forId || undefined"
-      class="text-xs font-semibold text-[#94A3B8] tracking-wide select-none"
+      class="text-xs font-semibold text-text-muted tracking-[0.02em] select-none"
     >
       {{ label }}
     </label>
 
     <button
+      ref="buttonRef"
       type="button"
       @click.stop="toggleKeterangan"
       @mouseenter="tampilkanKeterangan = true"
+      @focus="handleFocus"
       :aria-expanded="tampilkanKeterangan ? 'true' : 'false'"
       :aria-controls="tooltipId"
       :aria-describedby="tampilkanKeterangan ? tooltipId : undefined"
       :aria-label="`Keterangan untuk ${label}`"
-      class="w-3.5 h-3.5 flex items-center justify-center rounded-full bg-[#1E293B] text-[#94A3B8] text-[10px] font-mono hover:bg-[#6366F1] hover:text-white transition-colors duration-150 focus:outline-none focus:ring-1 focus:ring-[#6366F1] cursor-pointer shrink-0"
+      class="w-5 h-5 flex items-center justify-center rounded-control text-text-muted hover:text-accent hover:bg-accent-soft transition-colors duration-150 cursor-pointer shrink-0"
     >
-      ?
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        class="w-4 h-4"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <line x1="12" y1="11" x2="12" y2="16" />
+        <line x1="12" y1="8" x2="12.01" y2="8" />
+      </svg>
     </button>
 
     <Transition name="fade">
@@ -89,11 +137,25 @@ onBeforeUnmount(() => {
         v-if="tampilkanKeterangan"
         :id="tooltipId"
         role="tooltip"
-        class="absolute right-0 top-5 z-50 w-60 max-w-[calc(100vw-2rem)] bg-[#0B1120] text-[#F8FAFC] text-[11px] leading-relaxed rounded-lg p-2.5 border border-[#1E293B] shadow-xl backdrop-blur-md font-sans"
+        class="absolute right-0 top-6 z-50 w-64 max-w-[calc(100vw-2rem)] bg-surface text-text text-xs leading-relaxed rounded-control p-2.5 border border-border-strong font-sans font-normal"
       >
-        <div class="flex items-start gap-1.5">
-          <span class="text-[#06B6D4] font-bold">i</span>
-          <p class="text-[#94A3B8]">{{ keterangan }}</p>
+        <div class="flex items-start gap-2">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            class="w-3.5 h-3.5 text-accent shrink-0 mt-0.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <line x1="12" y1="11" x2="12" y2="16" />
+            <line x1="12" y1="8" x2="12.01" y2="8" />
+          </svg>
+          <p class="text-text">{{ keterangan }}</p>
         </div>
       </div>
     </Transition>
@@ -110,5 +172,12 @@ onBeforeUnmount(() => {
 .fade-leave-to {
   opacity: 0;
   transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-enter-active,
+  .fade-leave-active {
+    transition: none;
+  }
 }
 </style>

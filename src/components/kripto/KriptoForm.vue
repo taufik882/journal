@@ -52,6 +52,9 @@ const acuanEditLama = ref({
   jumlah_koin: '',
 })
 
+// State visual lokal untuk melipat bagian override fee dan jumlah koin
+const overrideTerbuka = ref(false)
+
 const pernahSubmit = ref(false)
 const touched = ref(buatTouchedKosong())
 const sedangResetPascaSimpan = ref(false)
@@ -98,6 +101,89 @@ function nilaiBerbedaDariAcuan(nilaiBaru, acuan) {
     return !keDecimal(nilaiBaru, 'Nilai').eq(keDecimal(acuan, 'Acuan'))
   } catch {
     return String(nilaiBaru).trim() !== String(acuan).trim()
+  }
+}
+
+/**
+ * Memformat angka input mentah ke format lokal Indonesia (titik ribuan,
+ * koma desimal) khusus untuk baris pratinjau tanpa mengubah nilai v-model.
+ * Memakai string Decimal agar presisi hingga 8 desimal tidak terdistorsi.
+ */
+function formatPratinjauInputId(nilai, maxDesimal, minDesimal = 0, satuan = '', opsi = {}) {
+  if (isKosong(nilai)) {
+    return ''
+  }
+
+  let dec
+  try {
+    dec = keDecimal(nilai, 'Angka')
+  } catch {
+    return ''
+  }
+
+  const desimalMentah = String(nilai).trim().match(/\.(\d+)/)?.[1]?.length ?? 0
+  const desimalPresisi = Math.max(dec.decimalPlaces(), desimalMentah)
+  const terbulatkan = dec.toDecimalPlaces(maxDesimal, Decimal.ROUND_HALF_UP)
+  const dibulatkan = dec.decimalPlaces() > maxDesimal
+  const desimalTampil = Math.min(maxDesimal, Math.max(minDesimal, desimalPresisi))
+
+  const bagianTeks = terbulatkan.abs().toFixed(desimalTampil)
+  const [bagianBulat, bagianPecahan = ''] = bagianTeks.split('.')
+  const bulatFormat = bagianBulat.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+
+  let tanda = ''
+  if (terbulatkan.isNegative() && !terbulatkan.isZero()) {
+    tanda = '-'
+  } else if (opsi.tampilkanPlus && terbulatkan.gt(0)) {
+    tanda = '+'
+  }
+
+  const angkaFormat = bagianPecahan.length > 0 ? `${bulatFormat},${bagianPecahan}` : bulatFormat
+  const teksSatuan = satuan ? (satuan === 'x' ? 'x' : ` ${satuan}`) : ''
+  const catatanBulat = dibulatkan ? ` (dibulatkan ${maxDesimal} desimal)` : ''
+
+  return `${tanda}${angkaFormat}${teksSatuan}${catatanBulat}`
+}
+
+function formatMataUangBertanda(nilai, mataUang) {
+  const teks = formatMataUang(nilai, mataUang)
+  if (isKosong(nilai) || teks === '-') {
+    return teks
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nilai')
+    if (dec.gt(0) && !teks.startsWith('+')) {
+      return `+${teks}`
+    }
+  } catch {
+    return teks
+  }
+  return teks
+}
+
+function formatPersenBertanda(nilai) {
+  if (isKosong(nilai)) {
+    return ''
+  }
+  try {
+    const dec = keDecimal(nilai, 'Persen')
+    const prefiks = dec.gt(0) ? '+' : ''
+    return `${prefiks}${dec.toFixed(2)}%`
+  } catch {
+    return ''
+  }
+}
+
+function kelasWarnaNominal(nilai) {
+  if (isKosong(nilai)) {
+    return 'text-text-muted'
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nilai')
+    if (dec.isZero()) return 'text-text'
+    return dec.gt(0) ? 'text-profit' : 'text-loss'
+  } catch {
+    return 'text-text-muted'
   }
 }
 
@@ -208,18 +294,13 @@ const isStatusClosed = computed(() => form.value.status === 'Closed')
 const desimalNominal = computed(() =>
   form.value.mata_uang === 'IDR' ? DECIMAL_PLACES.rupiah : DECIMAL_PLACES.usd
 )
-const labelMataUang = computed(() =>
-  form.value.mata_uang === 'IDR' ? 'IDR' : 'USD / USDT'
-)
+const minDesimalHarga = computed(() => (form.value.mata_uang === 'IDR' ? 0 : DECIMAL_PLACES.usd))
+const labelMataUang = computed(() => (form.value.mata_uang === 'IDR' ? 'IDR' : 'USD / USDT'))
+const kodeSatuanPendek = computed(() => (form.value.mata_uang === 'IDR' ? 'IDR' : 'USD'))
 const adaQueryEdit = computed(() => normalisasiQueryParam(route.query.edit).length > 0)
 
 const configAktifBrokerSaatIni = computed(() =>
-  cariConfigKripto(
-    form.value.broker,
-    form.value.tipe_produk,
-    form.value.mata_uang,
-    false
-  )
+  cariConfigKripto(form.value.broker, form.value.tipe_produk, form.value.mata_uang, false)
 )
 
 const opsiBrokerTersedia = computed(() => {
@@ -237,10 +318,7 @@ const opsiBrokerTersedia = computed(() => {
   }
 
   for (const tx of kriptoStore.daftarTransaksi) {
-    if (
-      tx.tipe_produk !== form.value.tipe_produk ||
-      tx.mata_uang !== form.value.mata_uang
-    ) {
+    if (tx.tipe_produk !== form.value.tipe_produk || tx.mata_uang !== form.value.mata_uang) {
       continue
     }
     const nama = String(tx.broker ?? '').trim()
@@ -283,6 +361,7 @@ function resetStateKeBaru() {
   feeEntryOverrideDariLama.value = false
   feeExitOverrideDariLama.value = false
   jumlahKoinOverrideDariLama.value = false
+  overrideTerbuka.value = false
   acuanEditLama.value = {
     modal_margin: '',
     leverage: '',
@@ -365,6 +444,12 @@ function terapkanTransaksiKeForm(tx, aksiQuery) {
   feeEntryOverrideDariLama.value = !isKosong(feeEntryStr)
   feeExitOverrideDariLama.value = !isKosong(feeExitStr)
   jumlahKoinOverrideDariLama.value = !isKosong(koinStr)
+  // Otomatis membuka panel lanjutan saat transaksi lama menyimpan nilai override
+  overrideTerbuka.value =
+    feeEntryOverrideDariLama.value ||
+    feeExitOverrideDariLama.value ||
+    jumlahKoinOverrideDariLama.value
+
   acuanEditLama.value = {
     modal_margin: modalStr,
     leverage: leverageStr,
@@ -375,8 +460,7 @@ function terapkanTransaksiKeForm(tx, aksiQuery) {
   }
 
   const punyaSnapshot =
-    !isKosong(tx.fee_entry_rate_snapshot) ||
-    !isKosong(tx.fee_exit_rate_snapshot)
+    !isKosong(tx.fee_entry_rate_snapshot) || !isKosong(tx.fee_exit_rate_snapshot)
 
   if (punyaSnapshot) {
     // Transaksi_Kripto tidak menyimpan fee_min dan pajak_jual_persen historis
@@ -646,9 +730,7 @@ function resetOverrideJumlahKoin() {
 }
 
 function formatHargaKripto(nilai, mataUang) {
-  if (isKosong(nilai)) {
-    return '-'
-  }
+  if (isKosong(nilai)) return '-'
   const kode = mataUang === 'IDR' ? 'IDR' : 'USD'
   let angka
   try {
@@ -665,9 +747,7 @@ function formatHargaKripto(nilai, mataUang) {
 }
 
 function formatJumlahKoin(nilai) {
-  if (isKosong(nilai)) {
-    return '-'
-  }
+  if (isKosong(nilai)) return '-'
   try {
     const dec = keDecimal(nilai, 'Jumlah koin').toDecimalPlaces(
       DECIMAL_PLACES.kripto,
@@ -714,11 +794,7 @@ function validasiOverrideFee(nilai, label) {
 }
 
 const peringatanOverrideEntry = computed(() => {
-  if (
-    !isModeEdit.value ||
-    !feeEntryOverrideDariLama.value ||
-    isKosong(form.value.fee_entry_override)
-  ) {
+  if (!isModeEdit.value || !feeEntryOverrideDariLama.value || isKosong(form.value.fee_entry_override)) {
     return ''
   }
   const berubah =
@@ -751,11 +827,7 @@ const peringatanOverrideExit = computed(() => {
 })
 
 const peringatanOverrideKoin = computed(() => {
-  if (
-    !isModeEdit.value ||
-    !jumlahKoinOverrideDariLama.value ||
-    isKosong(form.value.jumlah_koin_override)
-  ) {
+  if (!isModeEdit.value || !jumlahKoinOverrideDariLama.value || isKosong(form.value.jumlah_koin_override)) {
     return ''
   }
   const berubah =
@@ -805,35 +877,15 @@ const errorPerField = computed(() => {
   )
 
   if (!isSpot.value) {
-    hasil.leverage = validasiPositifSetelahBulat(
-      form.value.leverage,
-      2,
-      'Leverage'
-    )
+    hasil.leverage = validasiPositifSetelahBulat(form.value.leverage, 2, 'Leverage')
   }
 
-  hasil.harga_entry = validasiPositifSetelahBulat(
-    form.value.harga_entry,
-    DECIMAL_PLACES.kripto,
-    'Harga entry'
-  )
-  hasil.stop_loss = validasiPositifSetelahBulat(
-    form.value.stop_loss,
-    DECIMAL_PLACES.kripto,
-    'Stop loss'
-  )
-  hasil.take_profit = validasiPositifSetelahBulat(
-    form.value.take_profit,
-    DECIMAL_PLACES.kripto,
-    'Take profit'
-  )
+  hasil.harga_entry = validasiPositifSetelahBulat(form.value.harga_entry, DECIMAL_PLACES.kripto, 'Harga entry')
+  hasil.stop_loss = validasiPositifSetelahBulat(form.value.stop_loss, DECIMAL_PLACES.kripto, 'Stop loss')
+  hasil.take_profit = validasiPositifSetelahBulat(form.value.take_profit, DECIMAL_PLACES.kripto, 'Take profit')
 
   if (isStatusClosed.value) {
-    hasil.harga_exit = validasiPositifSetelahBulat(
-      form.value.harga_exit,
-      DECIMAL_PLACES.kripto,
-      'Harga exit'
-    )
+    hasil.harga_exit = validasiPositifSetelahBulat(form.value.harga_exit, DECIMAL_PLACES.kripto, 'Harga exit')
   }
 
   if (!isSpot.value && !isKosong(form.value.harga_likuidasi)) {
@@ -852,10 +904,7 @@ const errorPerField = computed(() => {
     }
   }
 
-  hasil.fee_entry_override = validasiOverrideFee(
-    form.value.fee_entry_override,
-    'Override fee entry'
-  )
+  hasil.fee_entry_override = validasiOverrideFee(form.value.fee_entry_override, 'Override fee entry')
 
   if (
     isSpot.value &&
@@ -863,24 +912,15 @@ const errorPerField = computed(() => {
     !hasil.modal_margin &&
     !isKosong(form.value.fee_entry_override)
   ) {
-    const feeBulat = formatKeAngka(
-      keDecimal(form.value.fee_entry_override, 'Fee entry'),
-      desimalNominal.value
-    )
-    const modalBulat = formatKeAngka(
-      keDecimal(form.value.modal_margin, 'Modal'),
-      desimalNominal.value
-    )
+    const feeBulat = formatKeAngka(keDecimal(form.value.fee_entry_override, 'Fee entry'), desimalNominal.value)
+    const modalBulat = formatKeAngka(keDecimal(form.value.modal_margin, 'Modal'), desimalNominal.value)
     if (new Decimal(feeBulat).gte(new Decimal(modalBulat))) {
       hasil.fee_entry_override = 'Fee entry tidak boleh sama dengan atau melebihi modal.'
     }
   }
 
   if (isStatusClosed.value) {
-    hasil.fee_exit_override = validasiOverrideFee(
-      form.value.fee_exit_override,
-      'Override fee exit'
-    )
+    hasil.fee_exit_override = validasiOverrideFee(form.value.fee_exit_override, 'Override fee exit')
   }
 
   if (!isKosong(form.value.jumlah_koin_override)) {
@@ -898,23 +938,46 @@ const formValid = computed(() =>
   Object.values(errorPerField.value).every((pesan) => pesan.length === 0)
 )
 
-function harusTampilError(namaField) {
-  return Boolean(
-    (touched.value[namaField] || pernahSubmit.value) && errorPerField.value[namaField]
+const jumlahOverrideAktif = computed(() => {
+  let hitung = 0
+  if (!isKosong(form.value.fee_entry_override)) hitung += 1
+  if (isStatusClosed.value && !isKosong(form.value.fee_exit_override)) hitung += 1
+  if (!isKosong(form.value.jumlah_koin_override)) hitung += 1
+  return hitung
+})
+
+const adaPeringatanOverride = computed(() =>
+  Boolean(
+    peringatanOverrideEntry.value ||
+    peringatanOverrideExit.value ||
+    peringatanOverrideKoin.value
   )
+)
+
+const adaErrorOverride = computed(() =>
+  Boolean(
+    errorPerField.value.fee_entry_override ||
+    errorPerField.value.fee_exit_override ||
+    errorPerField.value.jumlah_koin_override
+  )
+)
+
+function harusTampilError(namaField) {
+  return Boolean((touched.value[namaField] || pernahSubmit.value) && errorPerField.value[namaField])
 }
 
-function kelasInput(namaField, aksenDefault = 'indigo') {
-  if (harusTampilError(namaField)) {
-    return 'border-[#EF4444]/60 focus:border-[#EF4444] focus:ring-[#EF4444]'
+function kelasInput(namaField) {
+  return harusTampilError(namaField) ? 'border-loss bg-loss-soft/30' : ''
+}
+
+function kelasBadgeUnit(nonaktif = false, namaField = '') {
+  if (nonaktif) {
+    return 'bg-surface-subtle border-border text-text-muted'
   }
-  if (aksenDefault === 'red') {
-    return 'border-[#1E293B] focus:border-[#EF4444] focus:ring-[#EF4444]'
+  if (namaField && harusTampilError(namaField)) {
+    return 'bg-loss-soft/50 border-loss text-loss'
   }
-  if (aksenDefault === 'green') {
-    return 'border-[#1E293B] focus:border-[#22C55E] focus:ring-[#22C55E]'
-  }
-  return 'border-[#1E293B] focus:border-[#6366F1] focus:ring-[#6366F1]'
+  return 'bg-surface-subtle border-border-strong text-text-muted'
 }
 
 const previewKalkulasi = computed(() => {
@@ -923,34 +986,17 @@ const previewKalkulasi = computed(() => {
   }
 
   try {
-    // Pra-pembulatan disamakan dengan bangunPayloadKripto agar preview identik dengan nilai tersimpan
-    const modalBulat = formatKeAngka(
-      keDecimal(form.value.modal_margin, 'Modal atau margin'),
-      desimalNominal.value
-    )
-    const leverageBulat = isSpot.value
-      ? 1
-      : formatKeAngka(keDecimal(form.value.leverage, 'Leverage'), 2)
-    const entryBulat = formatKeAngka(
-      keDecimal(form.value.harga_entry, 'Harga entry'),
-      DECIMAL_PLACES.kripto
-    )
-    const slBulat = formatKeAngka(
-      keDecimal(form.value.stop_loss, 'Stop loss'),
-      DECIMAL_PLACES.kripto
-    )
-    const tpBulat = formatKeAngka(
-      keDecimal(form.value.take_profit, 'Take profit'),
-      DECIMAL_PLACES.kripto
-    )
+    // Pra-pembulatan disamakan dengan bangunPayloadKripto agar pratinjau identik dengan nilai tersimpan
+    const modalBulat = formatKeAngka(keDecimal(form.value.modal_margin, 'Modal atau margin'), desimalNominal.value)
+    const leverageBulat = isSpot.value ? 1 : formatKeAngka(keDecimal(form.value.leverage, 'Leverage'), 2)
+    const entryBulat = formatKeAngka(keDecimal(form.value.harga_entry, 'Harga entry'), DECIMAL_PLACES.kripto)
+    const slBulat = formatKeAngka(keDecimal(form.value.stop_loss, 'Stop loss'), DECIMAL_PLACES.kripto)
+    const tpBulat = formatKeAngka(keDecimal(form.value.take_profit, 'Take profit'), DECIMAL_PLACES.kripto)
     const exitBulat = isStatusClosed.value
       ? formatKeAngka(keDecimal(form.value.harga_exit, 'Harga exit'), DECIMAL_PLACES.kripto)
       : null
     const liqBulat = !isSpot.value && !isKosong(form.value.harga_likuidasi)
-      ? formatKeAngka(
-          keDecimal(form.value.harga_likuidasi, 'Harga likuidasi'),
-          DECIMAL_PLACES.kripto
-        )
+      ? formatKeAngka(keDecimal(form.value.harga_likuidasi, 'Harga likuidasi'), DECIMAL_PLACES.kripto)
       : null
     const fundingBulat = !isSpot.value && !isKosong(form.value.funding_fee)
       ? formatKeAngka(keDecimal(form.value.funding_fee, 'Funding fee'), DECIMAL_PLACES.usd)
@@ -994,19 +1040,15 @@ const previewKalkulasi = computed(() => {
 })
 
 const labelSumberTarif = computed(() => {
-  if (sumberTarif.value === 'snapshot') return 'Snapshot Tersimpan'
-  if (sumberTarif.value === 'config') return 'Konfigurasi Aktif'
+  if (sumberTarif.value === 'snapshot') return 'Snapshot tersimpan'
+  if (sumberTarif.value === 'config') return 'Konfigurasi aktif'
   return 'Manual / 0%'
 })
 
 const kelasBadgeSumberTarif = computed(() => {
-  if (sumberTarif.value === 'snapshot') {
-    return 'bg-[#F59E0B]/10 text-[#F59E0B] border-[#F59E0B]/30'
-  }
-  if (sumberTarif.value === 'config') {
-    return 'bg-[#22C55E]/10 text-[#22C55E] border-[#22C55E]/30'
-  }
-  return 'bg-[#1E293B] text-[#94A3B8] border-[#1E293B]'
+  if (sumberTarif.value === 'snapshot') return 'bg-warning-soft text-warning border-warning/30'
+  if (sumberTarif.value === 'config') return 'bg-profit-soft text-profit border-profit/30'
+  return 'bg-surface-subtle text-text-muted border-border'
 })
 
 async function batalEdit() {
@@ -1025,6 +1067,9 @@ async function handleSubmit() {
   bersihkanTimerSukses()
 
   if (!formValid.value) {
+    if (adaErrorOverride.value) {
+      overrideTerbuka.value = true
+    }
     return
   }
 
@@ -1048,12 +1093,8 @@ async function handleSubmit() {
     stop_loss: form.value.stop_loss,
     take_profit: form.value.take_profit,
     harga_exit: isStatusClosed.value ? form.value.harga_exit : null,
-    harga_likuidasi: isSpot.value || isKosong(form.value.harga_likuidasi)
-      ? null
-      : form.value.harga_likuidasi,
-    funding_fee: isSpot.value || isKosong(form.value.funding_fee)
-      ? 0
-      : form.value.funding_fee,
+    harga_likuidasi: isSpot.value || isKosong(form.value.harga_likuidasi) ? null : form.value.harga_likuidasi,
+    funding_fee: isSpot.value || isKosong(form.value.funding_fee) ? 0 : form.value.funding_fee,
     fee_entry_rate: tarifAktif.value.fee_entry_rate,
     fee_exit_rate: tarifAktif.value.fee_exit_rate,
     fee_min: tarifAktif.value.fee_min,
@@ -1096,34 +1137,70 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div class="max-w-4xl mx-auto p-4 sm:p-6 space-y-5 text-[#F8FAFC]">
-    <!-- Error Pemuatan Transaksi_Kripto -->
+  <main class="max-w-[1360px] mx-auto px-4 lg:px-6 py-6 space-y-6 text-text">
+    <!-- Header halaman -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-border pb-4">
+      <div class="space-y-1 min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-[1.375rem] font-semibold leading-[1.3] tracking-[-0.01em] text-text">
+            {{ isModeEdit ? 'Edit / Tutup Transaksi Kripto' : 'Input Transaksi Kripto' }}
+          </h1>
+          <span
+            v-if="isModeEdit"
+            class="px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded-badge bg-warning-soft text-warning border border-warning/30"
+          >
+            Mode Edit
+          </span>
+        </div>
+        <p class="text-[0.8125rem] text-text-muted">
+          Spot Net-from-Modal (IDR atau USD/USDT) dan Futures USD berbasis margin serta ROE.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <span class="px-2 py-1 text-[11px] font-mono font-semibold rounded-badge bg-surface-subtle text-text-muted border border-border">
+          {{ isSpot ? `Spot ${form.mata_uang}` : 'Futures USD' }}
+        </span>
+        <button
+          v-if="isModeEdit"
+          type="button"
+          @click="batalEdit"
+          class="ledger-btn ledger-btn-secondary"
+        >
+          Batal Edit
+        </button>
+      </div>
+    </div>
+
+    <!-- Error pemuatan Transaksi_Kripto -->
     <div
       v-if="errorMuatTransaksi"
-      class="p-4 bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="alert"
+      class="ledger-banner ledger-banner-error flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#EF4444]">Gagal memuat Transaksi_Kripto</p>
-        <p class="text-xs text-[#EF4444]/85">{{ errorMuatTransaksi }}</p>
+      <div class="space-y-0.5 min-w-0">
+        <p class="font-semibold">Gagal memuat Transaksi_Kripto</p>
+        <p>{{ errorMuatTransaksi }}</p>
       </div>
       <button
         type="button"
         :disabled="sedangMemuatAwal"
         @click="muatDataAwal"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#EF4444]/20 hover:bg-[#EF4444]/30 text-[#F8FAFC] border border-[#EF4444]/30 transition shrink-0"
+        class="ledger-btn ledger-btn-secondary shrink-0"
       >
         Coba Lagi
       </button>
     </div>
 
-    <!-- Error Pemuatan Konfigurasi_Fee (Non-Pemblokir) -->
+    <!-- Peringatan pemuatan Konfigurasi_Fee (non-pemblokir) -->
     <div
       v-if="errorMuatConfig"
-      class="p-4 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="status"
+      class="ledger-banner ledger-banner-warning flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#F59E0B]">Konfigurasi_Fee belum dapat dimuat</p>
-        <p class="text-xs text-[#F59E0B]/90">
+      <div class="space-y-0.5 min-w-0">
+        <p class="font-semibold">Konfigurasi_Fee belum dapat dimuat</p>
+        <p>
           Daftar exchange aktif dan tarif otomatis sementara tidak tersedia ({{ errorMuatConfig }}). Anda tetap dapat mengisi exchange secara manual dan memakai override fee.
         </p>
       </div>
@@ -1131,1053 +1208,1219 @@ async function handleSubmit() {
         type="button"
         :disabled="sedangMemuatAwal"
         @click="muatDataAwal"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#F8FAFC] border border-[#F59E0B]/30 transition shrink-0"
+        class="ledger-btn ledger-btn-secondary shrink-0"
       >
         Coba Lagi
       </button>
     </div>
 
-    <!-- Peringatan Sinkronisasi Pasca-Simpan (L14) -->
+    <!-- Peringatan sinkronisasi pasca-simpan (sukses parsial) -->
     <div
       v-if="pesanPeringatanReload"
-      class="p-4 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="status"
+      class="ledger-banner ledger-banner-warning flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#F59E0B]">Perlu Muat Ulang Data</p>
-        <p class="text-xs text-[#F59E0B]/90">{{ pesanPeringatanReload }}</p>
+      <div class="space-y-0.5 min-w-0">
+        <p class="font-semibold">Data tersimpan, perlu muat ulang</p>
+        <p>{{ pesanPeringatanReload }}</p>
       </div>
-      <button
-        type="button"
-        :disabled="sedangMemuatAwal"
-        @click="muatDataAwal"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#F8FAFC] border border-[#F59E0B]/30 transition shrink-0"
-      >
-        Muat Ulang Data
-      </button>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <RouterLink :to="{ name: 'kripto-dashboard' }" class="ledger-btn ledger-btn-ghost">
+          Lihat Dashboard
+        </RouterLink>
+        <button
+          type="button"
+          :disabled="sedangMemuatAwal"
+          @click="muatDataAwal"
+          class="ledger-btn ledger-btn-secondary"
+        >
+          Muat Ulang Data
+        </button>
+      </div>
     </div>
 
-    <!-- Skeleton saat memuat ID Edit dari URL -->
+    <!-- Kerangka muat awal statis saat membuka ID edit dari URL -->
     <div
       v-if="sedangMemuatAwal && adaQueryEdit && !berhasilMuatTransaksi"
-      class="p-6 bg-[#172033] border border-[#1E293B] rounded-xl animate-pulse space-y-4"
+      role="status"
+      aria-label="Memuat form transaksi Kripto"
+      class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px] gap-6"
     >
-      <div class="h-7 w-56 bg-[#0B1120] rounded"></div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
+      <div class="ledger-panel p-5 space-y-5">
+        <div class="h-4 w-48 rounded-badge bg-surface-subtle"></div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div v-for="n in 3" :key="`sk-t-${n}`" class="h-9 rounded-control bg-surface-subtle"></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div v-for="n in 4" :key="`sk-f-${n}`" class="h-9 rounded-control bg-row-zebra"></div>
+        </div>
       </div>
-      <div class="h-28 bg-[#0B1120] rounded-lg"></div>
+      <div class="ledger-panel p-5 space-y-3">
+        <div class="h-3 w-36 rounded-badge bg-surface-subtle"></div>
+        <div class="h-7 w-44 rounded-badge bg-surface-subtle"></div>
+        <div v-for="n in 4" :key="`sk-s-${n}`" class="h-6 rounded-badge bg-row-zebra"></div>
+      </div>
     </div>
 
-    <!-- Panel Error Edit Tidak Ditemukan atau Data Korup -->
+    <!-- Error edit tidak ditemukan atau data korup -->
     <div
       v-else-if="errorTransaksiTidakDitemukan"
-      class="p-6 bg-[#172033] border border-[#EF4444]/30 rounded-xl space-y-4 text-center"
+      role="alert"
+      class="ledger-panel p-6 space-y-4 max-w-xl"
     >
-      <p class="text-sm font-semibold text-[#EF4444]">{{ errorTransaksiTidakDitemukan }}</p>
-      <button
-        type="button"
-        @click="batalEdit"
-        class="px-4 py-2 rounded-lg text-xs font-semibold bg-[#6366F1] hover:bg-[#6366F1]/90 text-white transition"
-      >
+      <div class="ledger-banner ledger-banner-error">
+        {{ errorTransaksiTidakDitemukan }}
+      </div>
+      <button type="button" @click="batalEdit" class="ledger-btn ledger-btn-primary">
         Kembali ke Input Transaksi Baru
       </button>
     </div>
 
     <div
       v-else-if="adaQueryEdit && !berhasilMuatTransaksi && !sedangMemuatAwal"
-      class="p-6 bg-[#172033] border border-[#1E293B] rounded-xl space-y-3 text-center"
+      role="alert"
+      class="ledger-panel p-6 space-y-4 max-w-xl"
     >
-      <p class="text-sm font-semibold text-[#F8FAFC]">
+      <p class="text-[0.8125rem] font-semibold text-text">
         Transaksi belum dapat dibuka karena data server gagal dimuat.
       </p>
-      <div class="flex flex-wrap justify-center gap-2">
-        <button
-          type="button"
-          @click="muatDataAwal"
-          class="px-4 py-2 rounded-lg text-xs font-semibold bg-[#6366F1] hover:bg-[#6366F1]/90 text-white transition"
-        >
+      <div class="flex flex-wrap gap-2">
+        <button type="button" @click="muatDataAwal" class="ledger-btn ledger-btn-primary">
           Coba Muat Ulang
         </button>
-        <button
-          type="button"
-          @click="batalEdit"
-          class="px-4 py-2 rounded-lg text-xs font-semibold bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
-        >
+        <button type="button" @click="batalEdit" class="ledger-btn ledger-btn-secondary">
           Input Transaksi Baru
         </button>
       </div>
     </div>
 
+    <!-- Form utama: 2 kolom di desktop (input di kiri, ringkasan kalkulasi sticky di kanan) -->
     <form
       v-else
       novalidate
       @submit.prevent="handleSubmit"
-      class="p-5 sm:p-6 bg-[#172033] border border-[#1E293B] rounded-xl shadow-2xl space-y-6"
+      class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px] gap-6 items-start"
     >
-      <!-- Header Form -->
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#1E293B] pb-4">
-        <div>
-          <h2 class="text-xl font-bold tracking-tight text-[#F8FAFC]">
-            {{ isModeEdit ? 'Edit / Tutup Transaksi Kripto' : 'Input Transaksi Kripto' }}
-          </h2>
-          <p class="text-xs text-[#94A3B8] mt-0.5">
-            Spot Net-from-Modal (IDR atau USD/USDT) dan Futures USD berbasis nilai nosional serta ROE
-          </p>
+      <!-- Kolom kiri: seluruh seksi input dalam satu panel bergaris tipis -->
+      <div class="ledger-panel divide-y divide-border">
+        <!-- Peringatan konfigurasi fee bila ada -->
+        <div
+          v-if="configFeeStore.peringatanConfig.length > 0"
+          class="p-5"
+        >
+          <div role="status" class="ledger-banner ledger-banner-warning space-y-1">
+            <p class="font-semibold">Catatan Konfigurasi Fee</p>
+            <ul class="list-disc list-inside space-y-0.5 text-xs">
+              <li v-for="(pesan, idx) in configFeeStore.peringatanConfig" :key="idx">{{ pesan }}</li>
+            </ul>
+          </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            class="px-2.5 py-1 text-[11px] font-mono font-semibold rounded border"
-            :class="
-              isSpot
-                ? 'bg-[#06B6D4]/10 text-[#06B6D4] border-[#06B6D4]/25'
-                : 'bg-[#6366F1]/10 text-[#6366F1] border-[#6366F1]/25'
-            "
+
+        <!-- Seksi 1: Produk & Identitas Transaksi -->
+        <section class="p-5 space-y-4" aria-labelledby="kripto-seksi-identitas">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 id="kripto-seksi-identitas" class="text-[0.9375rem] font-semibold text-text">
+              Produk &amp; Identitas Transaksi
+            </h2>
+            <span v-if="isModeEdit" class="text-xs text-warning">
+              Tipe produk dan mata uang dikunci selama mode Edit.
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <FieldLabel
+                label="Tipe Produk"
+                keterangan="Spot memakai model Net-from-Modal (khusus Long, leverage 1x). Futures memakai margin USD dengan leverage serta dukungan Long atau Short."
+              />
+              <div
+                role="group"
+                aria-label="Pilih tipe produk"
+                class="grid grid-cols-2 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  type="button"
+                  :disabled="isModeEdit"
+                  :aria-pressed="isSpot ? 'true' : 'false'"
+                  @click="gantiTipeProduk('Spot')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  :class="isSpot ? 'bg-accent text-surface font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Spot
+                </button>
+                <button
+                  type="button"
+                  :disabled="isModeEdit"
+                  :aria-pressed="!isSpot ? 'true' : 'false'"
+                  @click="gantiTipeProduk('Futures')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  :class="!isSpot ? 'bg-accent text-surface font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Futures
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Mata Uang Akun"
+                keterangan="Pair USDT otomatis dinormalisasi ke USD agar selaras dengan backend Code.gs dan rekap Modal_Broker. Kripto Futures hanya mendukung USD."
+              />
+              <div
+                v-if="isSpot"
+                role="group"
+                aria-label="Pilih mata uang akun"
+                class="grid grid-cols-2 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  type="button"
+                  :disabled="isModeEdit"
+                  :aria-pressed="form.mata_uang === 'IDR' ? 'true' : 'false'"
+                  @click="gantiMataUang('IDR')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  :class="form.mata_uang === 'IDR' ? 'bg-accent text-surface font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  IDR
+                </button>
+                <button
+                  type="button"
+                  :disabled="isModeEdit"
+                  :aria-pressed="form.mata_uang === 'USD' ? 'true' : 'false'"
+                  @click="gantiMataUang('USD')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  :class="form.mata_uang === 'USD' ? 'bg-accent text-surface font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  USD / USDT
+                </button>
+              </div>
+              <div
+                v-else
+                class="min-h-[2.25rem] px-3 rounded-control bg-surface-subtle border border-border text-xs ledger-num text-text flex items-center justify-between"
+              >
+                <span>USD / USDT</span>
+                <span class="text-[11px] font-sans text-text-muted">Terkunci</span>
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Arah Posisi"
+                keterangan="Kripto Spot hanya mendukung arah Long. Kripto Futures mendukung posisi Long (beli) maupun Short (jual)."
+              />
+              <div
+                v-if="isSpot"
+                class="min-h-[2.25rem] px-3 rounded-control bg-surface-subtle border border-border text-xs text-text flex items-center justify-between"
+              >
+                <span class="font-semibold text-profit">Long</span>
+                <span class="text-[11px] text-text-muted">Khusus Spot</span>
+              </div>
+              <div
+                v-else
+                role="group"
+                aria-label="Pilih arah posisi"
+                class="grid grid-cols-2 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  type="button"
+                  :aria-pressed="form.arah === 'Long' ? 'true' : 'false'"
+                  @click="gantiArah('Long')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="form.arah === 'Long' ? 'bg-profit-soft text-profit font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Long
+                </button>
+                <button
+                  type="button"
+                  :aria-pressed="form.arah === 'Short' ? 'true' : 'false'"
+                  @click="gantiArah('Short')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="form.arah === 'Short' ? 'bg-loss-soft text-loss font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Short
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div>
+              <FieldLabel
+                label="Tanggal"
+                for-id="kripto-tanggal"
+                keterangan="Tanggal saat posisi dibuka dalam format YYYY-MM-DD (zona waktu WIB)."
+              />
+              <input
+                id="kripto-tanggal"
+                v-model="form.tanggal"
+                type="date"
+                :aria-invalid="harusTampilError('tanggal') ? 'true' : undefined"
+                @blur="touched.tanggal = true"
+                :class="['ledger-input ledger-num', kelasInput('tanggal')]"
+              />
+              <p v-if="harusTampilError('tanggal')" class="text-xs text-loss mt-1">
+                {{ errorPerField.tanggal }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Koin"
+                for-id="kripto-koin"
+                keterangan="Simbol aset kripto seperti BTC, ETH, SOL, atau pasangan koin yang ditransaksikan."
+              />
+              <input
+                id="kripto-koin"
+                v-model="form.koin"
+                type="text"
+                placeholder="BTC"
+                :aria-invalid="harusTampilError('koin') ? 'true' : undefined"
+                @blur="touched.koin = true"
+                :class="['ledger-input font-mono uppercase font-semibold tracking-wide', kelasInput('koin')]"
+              />
+              <p v-if="harusTampilError('koin')" class="text-xs text-loss mt-1">
+                {{ errorPerField.koin }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Exchange / Broker"
+                for-id="kripto-broker"
+                keterangan="Daftar exchange disaring sesuai tipe produk dan mata uang aktif dari Konfigurasi_Fee serta riwayat transaksi."
+              />
+              <select
+                v-if="tampilkanDropdownBroker"
+                id="kripto-broker"
+                :value="nilaiSelectBroker"
+                :aria-invalid="harusTampilError('broker') ? 'true' : undefined"
+                @change="handlePilihBroker"
+                @blur="touched.broker = true"
+                :class="['ledger-input', kelasInput('broker')]"
+              >
+                <option value="">Pilih exchange...</option>
+                <option v-for="nama in opsiBrokerTersedia" :key="nama" :value="nama">
+                  {{ nama }}
+                </option>
+                <option :value="OPSI_EXCHANGE_MANUAL">+ Exchange lainnya (input manual)</option>
+              </select>
+              <div v-else class="space-y-1">
+                <input
+                  id="kripto-broker"
+                  v-model="form.broker"
+                  type="text"
+                  placeholder="Contoh: Triv / Indodax"
+                  :aria-invalid="harusTampilError('broker') ? 'true' : undefined"
+                  @input="handleInputBrokerManual"
+                  @blur="touched.broker = true"
+                  :class="['ledger-input', kelasInput('broker')]"
+                />
+                <button
+                  v-if="opsiBrokerTersedia.length > 0"
+                  type="button"
+                  @click="kembaliKeDaftarBroker"
+                  class="text-xs font-medium text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                >
+                  Pilih dari daftar exchange
+                </button>
+              </div>
+              <p v-if="harusTampilError('broker')" class="text-xs text-loss mt-1">
+                {{ errorPerField.broker }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Status Posisi"
+                keterangan="Pilih Open bila posisi masih berjalan (harga exit belum diisi). Pilih Closed bila sudah direalisasikan."
+              />
+              <div
+                role="group"
+                aria-label="Pilih status posisi"
+                class="grid grid-cols-2 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  type="button"
+                  :aria-pressed="form.status === 'Open' ? 'true' : 'false'"
+                  @click="gantiStatusTransaksi('Open')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="form.status === 'Open' ? 'bg-accent-soft text-info font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  :aria-pressed="form.status === 'Closed' ? 'true' : 'false'"
+                  @click="gantiStatusTransaksi('Closed')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="form.status === 'Closed' ? 'bg-accent text-surface font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Closed
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Seksi 2: Modal, Harga Eksekusi, dan Parameter Futures -->
+        <section class="p-5 space-y-4" aria-labelledby="kripto-seksi-harga">
+          <h2 id="kripto-seksi-harga" class="text-[0.9375rem] font-semibold text-text">
+            Modal &amp; Harga Eksekusi ({{ labelMataUang }})
+          </h2>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <FieldLabel
+                :label="isSpot ? `Modal Transaksi (${labelMataUang})` : `Margin Awal (${labelMataUang})`"
+                for-id="kripto-modal"
+                :keterangan="
+                  isSpot
+                    ? 'Total uang yang dikeluarkan termasuk fee beli (Net-from-Modal). Nilai aset bersih ditambah fee entry sama dengan angka ini.'
+                    : 'Margin jaminan yang dikunci untuk membuka posisi Futures sebelum fee entry dan fee exit.'
+                "
+              />
+              <div class="flex">
+                <input
+                  id="kripto-modal"
+                  v-model="form.modal_margin"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :placeholder="form.mata_uang === 'IDR' ? '1000000' : '100'"
+                  :aria-invalid="harusTampilError('modal_margin') ? 'true' : undefined"
+                  @blur="touched.modal_margin = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('modal_margin')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'modal_margin')"
+                >
+                  {{ kodeSatuanPendek }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('modal_margin')" class="text-xs text-loss mt-1">
+                {{ errorPerField.modal_margin }}
+              </p>
+              <p
+                v-else-if="formatPratinjauInputId(form.modal_margin, desimalNominal, desimalNominal, kodeSatuanPendek)"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.modal_margin, desimalNominal, desimalNominal, kodeSatuanPendek) }}
+              </p>
+              <p v-else class="text-xs text-text-muted mt-1">
+                {{ form.mata_uang === 'IDR' ? 'Dibulatkan 0 desimal (Rupiah penuh).' : 'Dibulatkan 2 desimal USD.' }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                :label="`Harga Entry (${labelMataUang})`"
+                for-id="kripto-entry"
+                keterangan="Harga eksekusi masuk per 1 koin. Mendukung presisi hingga 8 desimal."
+              />
+              <div class="flex">
+                <input
+                  id="kripto-entry"
+                  v-model="form.harga_entry"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :placeholder="form.mata_uang === 'IDR' ? '1000000000' : '50000'"
+                  :aria-invalid="harusTampilError('harga_entry') ? 'true' : undefined"
+                  @blur="touched.harga_entry = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('harga_entry')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'harga_entry')"
+                >
+                  {{ kodeSatuanPendek }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('harga_entry')" class="text-xs text-loss mt-1">
+                {{ errorPerField.harga_entry }}
+              </p>
+              <p
+                v-else-if="formatPratinjauInputId(form.harga_entry, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek)"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.harga_entry, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek) }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                :label="`Harga Exit (${labelMataUang})`"
+                for-id="kripto-exit"
+                keterangan="Harga eksekusi penutupan posisi per 1 koin. Wajib diisi saat status Closed."
+              />
+              <div class="flex">
+                <input
+                  id="kripto-exit"
+                  v-model="form.harga_exit"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :disabled="!isStatusClosed"
+                  :placeholder="isStatusClosed ? (form.mata_uang === 'IDR' ? '1100000000' : '52000') : 'Diisi saat ditutup'"
+                  :aria-invalid="harusTampilError('harga_exit') ? 'true' : undefined"
+                  @blur="touched.harga_exit = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('harga_exit')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(!isStatusClosed, 'harga_exit')"
+                >
+                  {{ kodeSatuanPendek }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('harga_exit')" class="text-xs text-loss mt-1">
+                {{ errorPerField.harga_exit }}
+              </p>
+              <p
+                v-else-if="isStatusClosed && formatPratinjauInputId(form.harga_exit, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek)"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.harga_exit, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek) }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Parameter khusus Futures -->
+          <div v-if="!isSpot" class="pt-4 border-t border-border/70 space-y-3">
+            <p class="ledger-label">Parameter Futures (USD)</p>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel
+                  label="Leverage"
+                  for-id="kripto-leverage"
+                  keterangan="Faktor pengali margin untuk membentuk nilai nosional posisi (contoh: 10 berarti 10x). Dibulatkan hingga 2 desimal."
+                />
+                <div class="flex">
+                  <input
+                    id="kripto-leverage"
+                    v-model="form.leverage"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    placeholder="10"
+                    :aria-invalid="harusTampilError('leverage') ? 'true' : undefined"
+                    @blur="touched.leverage = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('leverage')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(false, 'leverage')"
+                  >
+                    x
+                  </span>
+                </div>
+                <p v-if="harusTampilError('leverage')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.leverage }}
+                </p>
+                <p
+                  v-else-if="formatPratinjauInputId(form.leverage, 2, 0, 'x')"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.leverage, 2, 0, 'x') }}
+                </p>
+              </div>
+
+              <div>
+                <FieldLabel
+                  label="Mode Margin (Opsional)"
+                  for-id="kripto-mode-margin"
+                  keterangan="Pilih Isolated bila risiko dibatasi pada margin posisi, atau Cross bila memakai seluruh saldo akun Futures."
+                />
+                <select
+                  id="kripto-mode-margin"
+                  v-model="form.mode_margin"
+                  class="ledger-input"
+                >
+                  <option v-for="opsi in OPSI_MODE_MARGIN" :key="opsi.nilai || 'kosong'" :value="opsi.nilai">
+                    {{ opsi.label }}
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <FieldLabel
+                  label="Harga Likuidasi (Opsional)"
+                  for-id="kripto-likuidasi"
+                  keterangan="Estimasi harga likuidasi dari exchange. Tetap boleh diisi dan diedit sebagai catatan saat posisi masih Open."
+                />
+                <div class="flex">
+                  <input
+                    id="kripto-likuidasi"
+                    v-model="form.harga_likuidasi"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    placeholder="45500"
+                    :aria-invalid="harusTampilError('harga_likuidasi') ? 'true' : undefined"
+                    @blur="touched.harga_likuidasi = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('harga_likuidasi')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(false, 'harga_likuidasi')"
+                  >
+                    USD
+                  </span>
+                </div>
+                <p v-if="harusTampilError('harga_likuidasi')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.harga_likuidasi }}
+                </p>
+                <p
+                  v-else-if="formatPratinjauInputId(form.harga_likuidasi, DECIMAL_PLACES.kripto, DECIMAL_PLACES.usd, 'USD')"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.harga_likuidasi, DECIMAL_PLACES.kripto, DECIMAL_PLACES.usd, 'USD') }}
+                </p>
+              </div>
+
+              <div>
+                <FieldLabel
+                  label="Funding Fee (Opsional)"
+                  for-id="kripto-funding"
+                  keterangan="Isi negatif bila membayar funding (mengurangi PnL) dan positif bila menerima funding (menambah PnL). Dapat dicatat saat Open dan baru memengaruhi PnL bersih ketika status Closed."
+                />
+                <div class="flex">
+                  <input
+                    id="kripto-funding"
+                    v-model="form.funding_fee"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    placeholder="0"
+                    :aria-invalid="harusTampilError('funding_fee') ? 'true' : undefined"
+                    @blur="touched.funding_fee = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('funding_fee')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(false, 'funding_fee')"
+                  >
+                    USD
+                  </span>
+                </div>
+                <p v-if="harusTampilError('funding_fee')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.funding_fee }}
+                </p>
+                <p
+                  v-else-if="formatPratinjauInputId(form.funding_fee, DECIMAL_PLACES.usd, DECIMAL_PLACES.usd, 'USD', { tampilkanPlus: true })"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.funding_fee, DECIMAL_PLACES.usd, DECIMAL_PLACES.usd, 'USD', { tampilkanPlus: true }) }}
+                </p>
+                <p v-else-if="!isStatusClosed" class="text-xs text-text-muted mt-1">
+                  Dicatat sebagai posisi berjalan (belum memengaruhi PnL).
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Seksi 3: Manajemen Risiko, Tarif Exchange, dan Override Lipat -->
+        <section class="p-5 space-y-4" aria-labelledby="kripto-seksi-risiko">
+          <h2 id="kripto-seksi-risiko" class="text-[0.9375rem] font-semibold text-text">
+            Manajemen Risiko &amp; Biaya Exchange
+          </h2>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel
+                :label="`Stop Loss (${labelMataUang})`"
+                for-id="kripto-sl"
+                keterangan="Batas harga keluar untuk membatasi rugi. Trailing stop atau breakeven hanya menampilkan peringatan tanpa memblokir penyimpanan."
+              />
+              <div class="flex">
+                <input
+                  id="kripto-sl"
+                  v-model="form.stop_loss"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :placeholder="form.mata_uang === 'IDR' ? '950000000' : '49000'"
+                  :aria-invalid="harusTampilError('stop_loss') ? 'true' : undefined"
+                  @blur="touched.stop_loss = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('stop_loss')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'stop_loss')"
+                >
+                  {{ kodeSatuanPendek }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('stop_loss')" class="text-xs text-loss mt-1">
+                {{ errorPerField.stop_loss }}
+              </p>
+              <p
+                v-else-if="formatPratinjauInputId(form.stop_loss, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek)"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.stop_loss, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek) }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                :label="`Take Profit (${labelMataUang})`"
+                for-id="kripto-tp"
+                keterangan="Target harga keluar untuk merealisasikan keuntungan."
+              />
+              <div class="flex">
+                <input
+                  id="kripto-tp"
+                  v-model="form.take_profit"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :placeholder="form.mata_uang === 'IDR' ? '1100000000' : '52000'"
+                  :aria-invalid="harusTampilError('take_profit') ? 'true' : undefined"
+                  @blur="touched.take_profit = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('take_profit')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'take_profit')"
+                >
+                  {{ kodeSatuanPendek }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('take_profit')" class="text-xs text-loss mt-1">
+                {{ errorPerField.take_profit }}
+              </p>
+              <p
+                v-else-if="formatPratinjauInputId(form.take_profit, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek)"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.take_profit, DECIMAL_PLACES.kripto, minDesimalHarga, kodeSatuanPendek) }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Pita tarif exchange yang diterapkan (datar tanpa kotak bersarang) -->
+          <div class="-mx-5 px-5 py-3.5 bg-row-zebra border-y border-border/80 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold text-text">Tarif Exchange Diterapkan</span>
+                <span
+                  class="px-1.5 py-0.5 text-[11px] font-semibold rounded-badge border"
+                  :class="kelasBadgeSumberTarif"
+                >
+                  {{ labelSumberTarif }}
+                </span>
+              </div>
+              <button
+                v-if="sumberTarif === 'snapshot' && configAktifBrokerSaatIni"
+                type="button"
+                @click="terapkanTarifBrokerSaatIni"
+                class="text-xs font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+              >
+                Terapkan Tarif Exchange Saat Ini
+              </button>
+            </div>
+
+            <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <dt class="ledger-label">Fee Entry</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">{{ tarifAktif.fee_entry_rate }}%</dd>
+              </div>
+              <div>
+                <dt class="ledger-label">Fee Exit</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">{{ tarifAktif.fee_exit_rate }}%</dd>
+              </div>
+              <div>
+                <dt class="ledger-label">Pajak Jual</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">{{ tarifAktif.pajak_jual_persen }}%</dd>
+              </div>
+              <div>
+                <dt class="ledger-label">Fee Minimum</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">
+                  {{ formatMataUang(tarifAktif.fee_min, form.mata_uang) }}
+                </dd>
+              </div>
+            </dl>
+
+            <p class="text-xs text-text-muted leading-relaxed">
+              Catat hanya biaya yang memotong dompet exchange: untuk exchange lokal all-in isi tarif gabungan dengan pajak jual 0%; untuk exchange global (maker/taker) isi tarif eksekusi saja dengan pajak jual 0% lalu gunakan override bila ada diskon token atau selisih pembulatan, sementara estimasi pajak pribadi dicatat terpisah agar Kas Tersedia tetap akurat.
+            </p>
+
+            <p v-if="sumberTarif === 'snapshot'" class="text-xs text-warning">
+              Menggunakan snapshot tarif historis. Kolom fee_min dan pajak_jual_persen tidak tersimpan di Transaksi_Kripto sehingga dianggap 0 bila dihitung ulang.
+            </p>
+            <p v-else-if="sumberTarif === 'manual' && form.broker.trim()" class="text-xs text-text-muted">
+              Exchange ini belum memiliki konfigurasi aktif untuk {{ form.tipe_produk }} {{ form.mata_uang }}. Tarif otomatis dianggap 0%; buka panel override di bawah bila diperlukan.
+            </p>
+          </div>
+
+          <!-- Tombol lipat untuk override fee dan parameter lanjutan -->
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                @click="overrideTerbuka = !overrideTerbuka"
+                :aria-expanded="overrideTerbuka ? 'true' : 'false'"
+                aria-controls="kripto-panel-override"
+                class="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:text-accent-hover cursor-pointer py-1"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  class="w-4 h-4 shrink-0 transition-transform duration-150"
+                  :class="overrideTerbuka ? 'rotate-90' : ''"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+                <span>Ubah fee/parameter lanjutan</span>
+              </button>
+
+              <div v-if="!overrideTerbuka" class="flex items-center gap-2 text-xs">
+                <span v-if="adaPeringatanOverride" class="font-semibold text-warning">
+                  Perlu dicek
+                </span>
+                <span v-else-if="jumlahOverrideAktif > 0" class="ledger-num text-text-muted">
+                  {{ jumlahOverrideAktif }} override aktif
+                </span>
+                <span v-else class="text-text-muted">Otomatis dari tarif</span>
+              </div>
+            </div>
+
+            <div
+              v-if="overrideTerbuka"
+              id="kripto-panel-override"
+              class="pt-3 border-t border-border/70 grid grid-cols-1 sm:grid-cols-3 gap-4"
+            >
+              <div>
+                <FieldLabel
+                  :label="`Override Fee Entry (${form.mata_uang})`"
+                  for-id="kripto-fee-entry-override"
+                  keterangan="Opsional. Kosongkan untuk hitung otomatis. Isi 0 untuk transaksi bebas fee. Pada Spot, fee entry tetap bersifat Net-from-Modal."
+                />
+                <div class="flex">
+                  <input
+                    id="kripto-fee-entry-override"
+                    v-model="form.fee_entry_override"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    placeholder="Otomatis dari tarif"
+                    :aria-invalid="harusTampilError('fee_entry_override') ? 'true' : undefined"
+                    @blur="touched.fee_entry_override = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('fee_entry_override')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(false, 'fee_entry_override')"
+                  >
+                    {{ kodeSatuanPendek }}
+                  </span>
+                </div>
+                <p v-if="harusTampilError('fee_entry_override')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.fee_entry_override }}
+                </p>
+                <p
+                  v-else-if="formatPratinjauInputId(form.fee_entry_override, desimalNominal, desimalNominal, kodeSatuanPendek)"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.fee_entry_override, desimalNominal, desimalNominal, kodeSatuanPendek) }}
+                </p>
+                <div class="flex flex-wrap items-center justify-between gap-1 mt-1 text-xs">
+                  <span v-if="feeEntryOverrideDariLama && !isKosong(form.fee_entry_override)" class="text-warning">
+                    Fee tersimpan dipertahankan
+                  </span>
+                  <span v-else class="text-text-muted">
+                    {{ isKosong(form.fee_entry_override) ? 'Mode otomatis' : 'Override aktif' }}
+                  </span>
+                  <button
+                    v-if="!isKosong(form.fee_entry_override)"
+                    type="button"
+                    @click="resetOverrideFeeEntry"
+                    class="font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <p v-if="peringatanOverrideEntry" class="text-xs text-warning mt-1">
+                  {{ peringatanOverrideEntry }}
+                </p>
+              </div>
+
+              <div>
+                <FieldLabel
+                  :label="`Override Fee Exit (${form.mata_uang})`"
+                  for-id="kripto-fee-exit-override"
+                  keterangan="Opsional untuk status Closed. Kosongkan untuk menghitung otomatis dari tarif exit (ditambah pajak jual bila ada)."
+                />
+                <div class="flex">
+                  <input
+                    id="kripto-fee-exit-override"
+                    v-model="form.fee_exit_override"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    :disabled="!isStatusClosed"
+                    :placeholder="isStatusClosed ? 'Otomatis dari tarif' : 'Non-aktif (Open)'"
+                    :aria-invalid="harusTampilError('fee_exit_override') ? 'true' : undefined"
+                    @blur="touched.fee_exit_override = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('fee_exit_override')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(!isStatusClosed, 'fee_exit_override')"
+                  >
+                    {{ kodeSatuanPendek }}
+                  </span>
+                </div>
+                <p v-if="harusTampilError('fee_exit_override')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.fee_exit_override }}
+                </p>
+                <p
+                  v-else-if="isStatusClosed && formatPratinjauInputId(form.fee_exit_override, desimalNominal, desimalNominal, kodeSatuanPendek)"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.fee_exit_override, desimalNominal, desimalNominal, kodeSatuanPendek) }}
+                </p>
+                <div class="flex flex-wrap items-center justify-between gap-1 mt-1 text-xs">
+                  <span
+                    v-if="isStatusClosed && feeExitOverrideDariLama && !isKosong(form.fee_exit_override)"
+                    class="text-warning"
+                  >
+                    Fee tersimpan dipertahankan
+                  </span>
+                  <span v-else class="text-text-muted">
+                    {{ !isStatusClosed ? 'Non-aktif (Open)' : isKosong(form.fee_exit_override) ? 'Mode otomatis' : 'Override aktif' }}
+                  </span>
+                  <button
+                    v-if="isStatusClosed && !isKosong(form.fee_exit_override)"
+                    type="button"
+                    @click="resetOverrideFeeExit"
+                    class="font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <p v-if="peringatanOverrideExit" class="text-xs text-warning mt-1">
+                  {{ peringatanOverrideExit }}
+                </p>
+              </div>
+
+              <div>
+                <FieldLabel
+                  label="Override Jumlah Koin"
+                  for-id="kripto-koin-override"
+                  keterangan="Opsional bila jumlah koin aktual di bukti transaksi exchange berbeda tipis dari hasil bagi otomatis. Maksimal 8 desimal."
+                />
+                <div class="flex">
+                  <input
+                    id="kripto-koin-override"
+                    v-model="form.jumlah_koin_override"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    placeholder="Otomatis dari modal"
+                    :aria-invalid="harusTampilError('jumlah_koin_override') ? 'true' : undefined"
+                    @blur="touched.jumlah_koin_override = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('jumlah_koin_override')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(false, 'jumlah_koin_override')"
+                  >
+                    koin
+                  </span>
+                </div>
+                <p v-if="harusTampilError('jumlah_koin_override')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.jumlah_koin_override }}
+                </p>
+                <p
+                  v-else-if="formatPratinjauInputId(form.jumlah_koin_override, DECIMAL_PLACES.kripto, 0, 'koin')"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.jumlah_koin_override, DECIMAL_PLACES.kripto, 0, 'koin') }}
+                </p>
+                <div class="flex flex-wrap items-center justify-between gap-1 mt-1 text-xs">
+                  <span v-if="jumlahKoinOverrideDariLama && !isKosong(form.jumlah_koin_override)" class="text-warning">
+                    Koin tersimpan dipertahankan
+                  </span>
+                  <span v-else class="text-text-muted">
+                    {{ isKosong(form.jumlah_koin_override) ? 'Mode otomatis' : 'Override aktif' }}
+                  </span>
+                  <button
+                    v-if="!isKosong(form.jumlah_koin_override)"
+                    type="button"
+                    @click="resetOverrideJumlahKoin"
+                    class="font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <p v-if="peringatanOverrideKoin" class="text-xs text-warning mt-1">
+                  {{ peringatanOverrideKoin }}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Seksi 4: Catatan Strategi -->
+        <section class="p-5 space-y-1.5" aria-labelledby="kripto-seksi-catatan">
+          <h2 id="kripto-seksi-catatan" class="sr-only">Catatan Strategi</h2>
+          <FieldLabel
+            label="Catatan Strategi (Opsional)"
+            for-id="kripto-catatan"
+            keterangan="Dokumentasikan alasan masuk posisi, konteks sentimen atau likuiditas pasar, serta evaluasi eksekusi."
+          />
+          <textarea
+            id="kripto-catatan"
+            v-model="form.catatan"
+            rows="3"
+            placeholder="Setup entry, kondisi market, alasan penutupan, atau catatan evaluasi..."
+            class="ledger-input resize-y"
+          ></textarea>
+        </section>
+      </div>
+
+      <!-- Kolom kanan: ringkasan kalkulasi real-time (sticky di desktop), banner status, dan tombol simpan -->
+      <aside aria-label="Ringkasan kalkulasi dan simpan" class="space-y-4 lg:sticky lg:top-[7rem]">
+        <div class="ledger-panel overflow-hidden">
+          <div class="px-5 py-3 bg-surface-subtle/70 border-b border-border flex items-center justify-between gap-2">
+            <h2 class="text-[0.8125rem] font-semibold text-text">Ringkasan Kalkulasi</h2>
+            <span class="text-[11px] font-mono text-text-muted">{{ kodeSatuanPendek }}</span>
+          </div>
+
+          <div v-if="previewKalkulasi.error" class="p-4 border-b border-border">
+            <div role="alert" class="ledger-banner ledger-banner-error">
+              {{ previewKalkulasi.error }}
+            </div>
+          </div>
+
+          <!-- Estimasi Profit / Loss Bersih (Net) -->
+          <div class="px-5 py-4 border-b border-border space-y-2">
+            <p class="ledger-label">Estimasi Profit / Loss Bersih</p>
+            <p
+              class="text-[1.5rem] font-semibold leading-tight tracking-[-0.01em] ledger-num"
+              :class="
+                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
+                  ? kelasWarnaNominal(previewKalkulasi.hasil.profit_loss_nominal)
+                  : 'text-text-muted'
+              "
+            >
+              {{
+                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
+                  ? formatMataUangBertanda(previewKalkulasi.hasil.profit_loss_nominal, form.mata_uang)
+                  : '-'
+              }}
+            </p>
+
+            <div
+              v-if="previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'"
+              class="flex flex-wrap items-center gap-2 text-xs ledger-num"
+            >
+              <span
+                class="px-1.5 py-0.5 rounded-badge font-semibold"
+                :class="
+                  previewKalkulasi.hasil.profit_loss_persen > 0
+                    ? 'bg-profit-soft text-profit'
+                    : previewKalkulasi.hasil.profit_loss_persen < 0
+                      ? 'bg-loss-soft text-loss'
+                      : 'bg-surface-subtle text-text'
+                "
+              >
+                {{ isSpot ? '' : 'Harga ' }}{{ formatPersenBertanda(previewKalkulasi.hasil.profit_loss_persen) }}
+              </span>
+
+              <span
+                v-if="!isSpot && previewKalkulasi.hasil.roe_persen !== null"
+                class="px-1.5 py-0.5 rounded-badge font-semibold border border-border bg-surface-subtle"
+                :class="kelasWarnaNominal(previewKalkulasi.hasil.roe_persen)"
+              >
+                ROE {{ formatPersenBertanda(previewKalkulasi.hasil.roe_persen) }}
+              </span>
+            </div>
+
+            <p class="text-xs text-text-muted leading-relaxed">
+              <template v-if="!isStatusClosed">
+                Posisi Open belum merealisasikan Profit/Loss hingga ditutup.
+              </template>
+              <template v-else-if="isSpot">
+                (Jumlah koin x harga exit) dikurangi fee exit dan modal transaksi.
+              </template>
+              <template v-else>
+                Selisih harga x jumlah koin dikurangi fee entry dan exit, ditambah funding fee.
+              </template>
+            </p>
+          </div>
+
+          <!-- Rincian angka hasil hitung -->
+          <dl class="px-5 divide-y divide-border/70 text-[0.8125rem]">
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="Jumlah Koin"
+                  keterangan="Kuantitas koin aktual setelah pembulatan 8 desimal yang dipakai menghitung PnL dan disimpan ke Sheet."
+                />
+              </dt>
+              <dd class="ledger-num font-semibold text-text text-right break-all shrink-0 max-w-[55%]">
+                {{ previewKalkulasi.hasil ? formatJumlahKoin(previewKalkulasi.hasil.jumlah_koin) : '-' }}
+              </dd>
+            </div>
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  :label="isSpot ? 'Nilai Aset Bersih' : 'Nilai Nosional'"
+                  :keterangan="
+                    isSpot
+                      ? 'Modal dikurangi fee entry inklusif (Net-from-Modal).'
+                      : 'Ukuran posisi aktual (jumlah koin dikali harga entry) yang menjadi dasar perhitungan fee Futures.'
+                  "
+                />
+              </dt>
+              <dd class="ledger-num font-semibold text-text text-right shrink-0">
+                {{
+                  previewKalkulasi.hasil
+                    ? formatMataUang(previewKalkulasi.hasil.nilai_aset_bersih_entry, form.mata_uang)
+                    : '-'
+                }}
+              </dd>
+            </div>
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="Fee Entry"
+                  :keterangan="
+                    isSpot
+                      ? 'Biaya beli inklusif yang sudah termasuk dalam angka Modal Transaksi.'
+                      : 'Biaya pembukaan posisi Futures dari nilai nosional.'
+                  "
+                />
+              </dt>
+              <dd class="ledger-num font-medium text-text text-right shrink-0">
+                {{
+                  previewKalkulasi.hasil
+                    ? formatMataUang(previewKalkulasi.hasil.fee_entry, form.mata_uang)
+                    : '-'
+                }}
+              </dd>
+            </div>
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="Fee Exit"
+                  keterangan="Biaya penutupan posisi (termasuk pajak jual bila disetel terpisah). Hanya dihitung saat status Closed."
+                />
+              </dt>
+              <dd class="ledger-num font-medium text-text text-right shrink-0">
+                {{
+                  previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
+                    ? formatMataUang(previewKalkulasi.hasil.fee_exit, form.mata_uang)
+                    : '-'
+                }}
+              </dd>
+            </div>
+
+            <div v-if="!isSpot" class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="text-xs font-semibold text-text-muted">Funding Fee</dt>
+              <dd
+                class="ledger-num font-medium text-right shrink-0"
+                :class="previewKalkulasi.hasil ? kelasWarnaNominal(previewKalkulasi.hasil.funding_fee) : 'text-text-muted'"
+              >
+                {{
+                  previewKalkulasi.hasil
+                    ? formatMataUangBertanda(previewKalkulasi.hasil.funding_fee, 'USD')
+                    : '-'
+                }}
+              </dd>
+            </div>
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="RRR"
+                  keterangan="Perbandingan potensi imbal hasil terhadap risiko. Bernilai 0 untuk skenario trailing stop, breakeven, atau target terbalik."
+                />
+              </dt>
+              <dd class="ledger-num font-semibold text-text text-right shrink-0">
+                {{ previewKalkulasi.hasil ? `1 : ${previewKalkulasi.hasil.risk_reward_ratio}` : '-' }}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <!-- Peringatan non-pemblokir SL/TP -->
+        <div
+          v-if="previewKalkulasi.peringatan.length > 0"
+          role="status"
+          class="ledger-banner ledger-banner-warning space-y-1"
+        >
+          <p class="font-semibold">
+            Peringatan Stop Loss / Take Profit (tetap dapat disimpan):
+          </p>
+          <ul class="text-xs list-disc list-inside space-y-0.5">
+            <li v-for="pesan in previewKalkulasi.peringatan" :key="pesan">{{ pesan }}</li>
+          </ul>
+        </div>
+
+        <!-- Banner error simpan -->
+        <div v-if="pesanErrorForm" role="alert" class="ledger-banner ledger-banner-error">
+          {{ pesanErrorForm }}
+        </div>
+
+        <!-- Banner sukses simpan -->
+        <div v-if="pesanSukses" role="status" class="ledger-banner ledger-banner-success space-y-1.5">
+          <p class="font-semibold">{{ pesanSukses }}</p>
+          <RouterLink
+            :to="{ name: 'kripto-dashboard' }"
+            class="inline-block text-xs font-semibold underline hover:text-accent"
           >
-            {{ isSpot ? `SPOT ${form.mata_uang}` : 'FUTURES USD' }}
-          </span>
-          <span
-            v-if="isModeEdit"
-            class="px-2.5 py-1 text-[11px] font-mono font-semibold rounded bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/30"
+            Lihat Dashboard
+          </RouterLink>
+        </div>
+
+        <!-- Tombol aksi -->
+        <div class="space-y-2">
+          <button
+            type="submit"
+            :disabled="kriptoStore.sedangMenyimpan"
+            class="ledger-btn ledger-btn-primary w-full min-h-[2.625rem]"
           >
-            MODE EDIT
-          </span>
+            <span
+              v-if="kriptoStore.sedangMenyimpan"
+              class="animate-spin h-4 w-4 border-2 border-surface border-t-transparent rounded-full"
+              aria-hidden="true"
+            ></span>
+            <span>
+              {{
+                kriptoStore.sedangMenyimpan
+                  ? 'Menyimpan...'
+                  : isModeEdit
+                    ? 'Simpan Perubahan'
+                    : 'Simpan Transaksi'
+              }}
+            </span>
+          </button>
+
           <button
             v-if="isModeEdit"
             type="button"
             @click="batalEdit"
-            class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
+            class="ledger-btn ledger-btn-secondary w-full"
           >
-            Batal Edit
+            Batal
           </button>
         </div>
-      </div>
-
-      <!-- Peringatan Konfigurasi Fee -->
-      <div
-        v-if="configFeeStore.peringatanConfig.length > 0"
-        class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-lg text-[11px] text-[#F59E0B]/90 space-y-0.5"
-      >
-        <p class="font-semibold text-[#F59E0B]">Catatan Konfigurasi Fee:</p>
-        <ul class="list-disc list-inside space-y-0.5">
-          <li v-for="(pesan, idx) in configFeeStore.peringatanConfig" :key="idx">{{ pesan }}</li>
-        </ul>
-      </div>
-
-      <!-- Seksi 1: Jenis Produk, Mata Uang, dan Identitas Transaksi -->
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-            Produk & Identitas Transaksi
-          </h3>
-          <span v-if="isModeEdit" class="text-[11px] text-[#F59E0B]">
-            Tipe produk dan mata uang dikunci selama mode Edit agar kelompok saldo tetap konsisten.
-          </span>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <FieldLabel
-              label="Tipe Produk"
-              keterangan="Spot memakai model Net-from-Modal (khusus Long, leverage 1x). Futures memakai margin USD dengan leverage serta dukungan Long atau Short."
-            />
-            <div class="mt-1 grid grid-cols-2 gap-1.5 bg-[#0B1120] p-1 rounded-lg border border-[#1E293B]">
-              <button
-                type="button"
-                :disabled="isModeEdit"
-                @click="gantiTipeProduk('Spot')"
-                class="py-1.5 rounded text-xs font-semibold transition disabled:opacity-60 disabled:cursor-not-allowed"
-                :class="
-                  isSpot
-                    ? 'bg-[#6366F1] text-white border border-[#6366F1]'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Spot
-              </button>
-              <button
-                type="button"
-                :disabled="isModeEdit"
-                @click="gantiTipeProduk('Futures')"
-                class="py-1.5 rounded text-xs font-semibold transition disabled:opacity-60 disabled:cursor-not-allowed"
-                :class="
-                  !isSpot
-                    ? 'bg-[#6366F1] text-white border border-[#6366F1]'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Futures
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Mata Uang Akun"
-              keterangan="Pair USDT otomatis dinormalisasi ke USD agar selaras dengan backend Code.gs dan rekap Modal_Broker. Kripto Futures hanya mendukung USD."
-            />
-            <div
-              v-if="isSpot"
-              class="mt-1 grid grid-cols-2 gap-1.5 bg-[#0B1120] p-1 rounded-lg border border-[#1E293B]"
-            >
-              <button
-                type="button"
-                :disabled="isModeEdit"
-                @click="gantiMataUang('IDR')"
-                class="py-1.5 rounded text-xs font-semibold transition disabled:opacity-60 disabled:cursor-not-allowed"
-                :class="
-                  form.mata_uang === 'IDR'
-                    ? 'bg-[#06B6D4]/20 text-[#06B6D4] border border-[#06B6D4]/30'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                IDR
-              </button>
-              <button
-                type="button"
-                :disabled="isModeEdit"
-                @click="gantiMataUang('USD')"
-                class="py-1.5 rounded text-xs font-semibold transition disabled:opacity-60 disabled:cursor-not-allowed"
-                :class="
-                  form.mata_uang === 'USD'
-                    ? 'bg-[#06B6D4]/20 text-[#06B6D4] border border-[#06B6D4]/30'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                USD / USDT
-              </button>
-            </div>
-            <div
-              v-else
-              class="mt-1 px-3 py-2 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs font-mono text-[#06B6D4] flex items-center justify-between"
-            >
-              <span>USD / USDT</span>
-              <span class="text-[10px] text-[#94A3B8]">Terkunci</span>
-            </div>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Arah Posisi"
-              keterangan="Kripto Spot hanya mendukung arah Long. Kripto Futures mendukung posisi Long (beli) maupun Short (jual)."
-            />
-            <div
-              v-if="isSpot"
-              class="mt-1 px-3 py-2 rounded-lg bg-[#0B1120] border border-[#1E293B] text-xs font-mono text-[#22C55E] flex items-center justify-between"
-            >
-              <span>LONG ONLY</span>
-              <span class="text-[10px] text-[#94A3B8]">Spot</span>
-            </div>
-            <div
-              v-else
-              class="mt-1 grid grid-cols-2 gap-1.5 bg-[#0B1120] p-1 rounded-lg border border-[#1E293B]"
-            >
-              <button
-                type="button"
-                @click="gantiArah('Long')"
-                class="py-1.5 rounded text-xs font-semibold transition"
-                :class="
-                  form.arah === 'Long'
-                    ? 'bg-[#22C55E]/20 text-[#22C55E] border border-[#22C55E]/30'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Long
-              </button>
-              <button
-                type="button"
-                @click="gantiArah('Short')"
-                class="py-1.5 rounded text-xs font-semibold transition"
-                :class="
-                  form.arah === 'Short'
-                    ? 'bg-[#EF4444]/20 text-[#EF4444] border border-[#EF4444]/30'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Short
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-          <div>
-            <FieldLabel
-              label="Tanggal"
-              for-id="kripto-tanggal"
-              keterangan="Tanggal saat posisi dibuka dalam format YYYY-MM-DD (zona waktu WIB)."
-            />
-            <input
-              id="kripto-tanggal"
-              v-model="form.tanggal"
-              type="date"
-              @blur="touched.tanggal = true"
-              :class="kelasInput('tanggal')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] font-mono focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('tanggal')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.tanggal }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Koin"
-              for-id="kripto-koin"
-              keterangan="Simbol aset kripto seperti BTC, ETH, SOL, atau pasangan koin yang ditransaksikan."
-            />
-            <input
-              id="kripto-koin"
-              v-model="form.koin"
-              type="text"
-              placeholder="BTC"
-              @blur="touched.koin = true"
-              :class="kelasInput('koin')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono uppercase font-bold tracking-wide focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('koin')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.koin }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Exchange / Broker"
-              for-id="kripto-broker"
-              keterangan="Daftar exchange disaring sesuai tipe produk dan mata uang aktif dari Konfigurasi_Fee serta riwayat transaksi."
-            />
-            <select
-              v-if="tampilkanDropdownBroker"
-              id="kripto-broker"
-              :value="nilaiSelectBroker"
-              @change="handlePilihBroker"
-              @blur="touched.broker = true"
-              :class="kelasInput('broker')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] focus:outline-none focus:ring-1 transition"
-            >
-              <option value="">Pilih exchange...</option>
-              <option v-for="nama in opsiBrokerTersedia" :key="nama" :value="nama">
-                {{ nama }}
-              </option>
-              <option :value="OPSI_EXCHANGE_MANUAL">+ Exchange lainnya (input manual)</option>
-            </select>
-            <div v-else class="mt-1 space-y-1">
-              <input
-                id="kripto-broker"
-                v-model="form.broker"
-                type="text"
-                placeholder="Contoh: Triv / Indodax"
-                @input="handleInputBrokerManual"
-                @blur="touched.broker = true"
-                :class="kelasInput('broker')"
-                class="w-full bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:ring-1 transition"
-              />
-              <button
-                v-if="opsiBrokerTersedia.length > 0"
-                type="button"
-                @click="kembaliKeDaftarBroker"
-                class="text-[11px] text-[#06B6D4] hover:underline"
-              >
-                Pilih dari daftar exchange
-              </button>
-            </div>
-            <p v-if="harusTampilError('broker')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.broker }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Status Posisi"
-              keterangan="Pilih Open bila posisi masih berjalan (harga exit belum diisi). Pilih Closed bila sudah direalisasikan."
-            />
-            <div class="mt-1 grid grid-cols-2 gap-1.5 bg-[#0B1120] p-1 rounded-lg border border-[#1E293B]">
-              <button
-                type="button"
-                @click="gantiStatusTransaksi('Open')"
-                class="py-1.5 rounded text-xs font-semibold transition"
-                :class="
-                  form.status === 'Open'
-                    ? 'bg-[#06B6D4]/20 text-[#06B6D4] border border-[#06B6D4]/30'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Open
-              </button>
-              <button
-                type="button"
-                @click="gantiStatusTransaksi('Closed')"
-                class="py-1.5 rounded text-xs font-semibold transition"
-                :class="
-                  form.status === 'Closed'
-                    ? 'bg-[#6366F1] text-white border border-[#6366F1]'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Closed
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Seksi 2: Modal, Leverage, dan Harga Eksekusi -->
-      <div class="space-y-4">
-        <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-          Modal & Harga Eksekusi ({{ labelMataUang }})
-        </h3>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div>
-            <FieldLabel
-              :label="isSpot ? `Modal Transaksi (${labelMataUang})` : `Margin Awal (${labelMataUang})`"
-              for-id="kripto-modal"
-              :keterangan="
-                isSpot
-                  ? 'Total uang yang dikeluarkan termasuk fee beli (Net-from-Modal). Nilai aset bersih ditambah fee entry sama dengan angka ini.'
-                  : 'Margin jaminan yang dikunci untuk membuka posisi Futures sebelum fee entry dan fee exit.'
-              "
-            />
-            <input
-              id="kripto-modal"
-              v-model="form.modal_margin"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :placeholder="form.mata_uang === 'IDR' ? '1000000' : '100'"
-              @blur="touched.modal_margin = true"
-              :class="kelasInput('modal_margin')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('modal_margin')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.modal_margin }}
-            </p>
-            <p v-else class="text-[11px] text-[#94A3B8] mt-1 font-mono">
-              {{ form.mata_uang === 'IDR' ? 'Dibulatkan ke Rupiah penuh (0 desimal)' : 'Dibulatkan 2 desimal USD' }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              :label="`Harga Entry (${labelMataUang})`"
-              for-id="kripto-entry"
-              keterangan="Harga eksekusi masuk per 1 koin. Mendukung presisi hingga 8 desimal."
-            />
-            <input
-              id="kripto-entry"
-              v-model="form.harga_entry"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :placeholder="form.mata_uang === 'IDR' ? '1000000000' : '50000'"
-              @blur="touched.harga_entry = true"
-              :class="kelasInput('harga_entry')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('harga_entry')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.harga_entry }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              :label="`Harga Exit (${labelMataUang})`"
-              for-id="kripto-exit"
-              keterangan="Harga eksekusi penutupan posisi per 1 koin. Wajib diisi saat status Closed."
-            />
-            <input
-              id="kripto-exit"
-              v-model="form.harga_exit"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :disabled="!isStatusClosed"
-              :placeholder="isStatusClosed ? (form.mata_uang === 'IDR' ? '1100000000' : '52000') : 'Diisi saat ditutup'"
-              @blur="touched.harga_exit = true"
-              :class="kelasInput('harga_exit')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <p v-if="harusTampilError('harga_exit')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.harga_exit }}
-            </p>
-          </div>
-        </div>
-
-        <!-- Parameter Khusus Futures -->
-        <div
-          v-if="!isSpot"
-          class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-4 space-y-3"
-        >
-          <p class="text-[11px] font-semibold uppercase tracking-wider text-[#6366F1]">
-            Parameter Futures (USD)
-          </p>
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <FieldLabel
-                label="Leverage (x)"
-                for-id="kripto-leverage"
-                keterangan="Faktor pengali margin untuk membentuk nilai nosional posisi (contoh: 10 berarti 10x). Dibulatkan hingga 2 desimal."
-              />
-              <input
-                id="kripto-leverage"
-                v-model="form.leverage"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                placeholder="10"
-                @blur="touched.leverage = true"
-                :class="kelasInput('leverage')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-              />
-              <p v-if="harusTampilError('leverage')" class="text-[11px] text-[#EF4444] mt-1">
-                {{ errorPerField.leverage }}
-              </p>
-            </div>
-
-            <div>
-              <FieldLabel
-                label="Mode Margin (Opsional)"
-                for-id="kripto-mode-margin"
-                keterangan="Pilih Isolated bila risiko dibatasi pada margin posisi, atau Cross bila memakai seluruh saldo akun Futures."
-              />
-              <select
-                id="kripto-mode-margin"
-                v-model="form.mode_margin"
-                class="w-full mt-1 bg-[#172033] border border-[#1E293B] rounded-lg px-3 py-2 text-sm text-[#F8FAFC] focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-              >
-                <option v-for="opsi in OPSI_MODE_MARGIN" :key="opsi.nilai || 'kosong'" :value="opsi.nilai">
-                  {{ opsi.label }}
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <FieldLabel
-                label="Harga Likuidasi (Opsional)"
-                for-id="kripto-likuidasi"
-                keterangan="Estimasi harga likuidasi dari exchange. Tetap boleh diisi dan diedit sebagai catatan saat posisi masih Open."
-              />
-              <input
-                id="kripto-likuidasi"
-                v-model="form.harga_likuidasi"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                placeholder="45500"
-                @blur="touched.harga_likuidasi = true"
-                :class="kelasInput('harga_likuidasi')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-              />
-              <p v-if="harusTampilError('harga_likuidasi')" class="text-[11px] text-[#EF4444] mt-1">
-                {{ errorPerField.harga_likuidasi }}
-              </p>
-            </div>
-
-            <div>
-              <FieldLabel
-                label="Funding Fee (Opsional, USD)"
-                for-id="kripto-funding"
-                keterangan="Isi negatif bila membayar funding (mengurangi PnL) dan positif bila menerima funding (menambah PnL). Dapat dicatat saat Open dan baru memengaruhi PnL bersih ketika status Closed."
-              />
-              <input
-                id="kripto-funding"
-                v-model="form.funding_fee"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                placeholder="0"
-                @blur="touched.funding_fee = true"
-                :class="kelasInput('funding_fee')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-              />
-              <p v-if="harusTampilError('funding_fee')" class="text-[11px] text-[#EF4444] mt-1">
-                {{ errorPerField.funding_fee }}
-              </p>
-              <p v-else-if="!isStatusClosed" class="text-[10px] text-[#94A3B8] mt-1">
-                Dicatat sebagai posisi berjalan
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Seksi 3: Manajemen Risiko, Tarif Exchange, dan Override -->
-      <div class="space-y-4">
-        <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-          Manajemen Risiko & Biaya Exchange
-        </h3>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <FieldLabel
-              :label="`Stop Loss (${labelMataUang})`"
-              for-id="kripto-sl"
-              keterangan="Batas harga keluar untuk membatasi rugi. Trailing stop atau breakeven hanya menampilkan peringatan tanpa memblokir penyimpanan."
-            />
-            <input
-              id="kripto-sl"
-              v-model="form.stop_loss"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :placeholder="form.mata_uang === 'IDR' ? '950000000' : '49000'"
-              @blur="touched.stop_loss = true"
-              :class="kelasInput('stop_loss', 'red')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#EF4444] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('stop_loss')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.stop_loss }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              :label="`Take Profit (${labelMataUang})`"
-              for-id="kripto-tp"
-              keterangan="Target harga keluar untuk merealisasikan keuntungan."
-            />
-            <input
-              id="kripto-tp"
-              v-model="form.take_profit"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :placeholder="form.mata_uang === 'IDR' ? '1100000000' : '52000'"
-              @blur="touched.take_profit = true"
-              :class="kelasInput('take_profit', 'green')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#22C55E] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('take_profit')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.take_profit }}
-            </p>
-          </div>
-        </div>
-
-        <div class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-4 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-semibold text-[#F8FAFC]">Tarif Exchange Diterapkan</span>
-              <span
-                class="px-2 py-0.5 text-[10px] font-mono rounded border"
-                :class="kelasBadgeSumberTarif"
-              >
-                {{ labelSumberTarif }}
-              </span>
-            </div>
-            <button
-              v-if="sumberTarif === 'snapshot' && configAktifBrokerSaatIni"
-              type="button"
-              @click="terapkanTarifBrokerSaatIni"
-              class="text-[11px] font-semibold text-[#06B6D4] hover:underline"
-            >
-              Terapkan Tarif Exchange Saat Ini
-            </button>
-          </div>
-
-          <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
-            <div>
-              <dt class="text-[#94A3B8]">Fee Entry Rate</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">{{ tarifAktif.fee_entry_rate }}%</dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Fee Exit Rate</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">{{ tarifAktif.fee_exit_rate }}%</dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Pajak Jual</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">{{ tarifAktif.pajak_jual_persen }}%</dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Fee Minimum</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">
-                {{ formatMataUang(tarifAktif.fee_min, form.mata_uang) }}
-              </dd>
-            </div>
-          </dl>
-
-          <p class="text-[11px] text-[#94A3B8] leading-relaxed">
-            Catat hanya biaya yang benar-benar memotong dompet exchange: untuk exchange lokal all-in isi tarif gabungan dengan pajak jual 0%; untuk exchange global (maker/taker) isi tarif eksekusi saja dengan pajak jual 0% lalu gunakan override bila ada diskon token atau perbedaan pembulatan, sementara estimasi pajak pribadi dicatat terpisah agar saldo Kas Tersedia tetap akurat.
-          </p>
-
-          <p v-if="sumberTarif === 'snapshot'" class="text-[11px] text-[#F59E0B]/90">
-            Menggunakan snapshot tarif historis tersimpan. Kolom fee_min dan pajak_jual_persen tidak tersimpan di Transaksi_Kripto sehingga dianggap 0 apabila dihitung ulang.
-          </p>
-          <p v-else-if="sumberTarif === 'manual' && form.broker.trim()" class="text-[11px] text-[#94A3B8]">
-            Exchange ini belum memiliki konfigurasi aktif untuk {{ form.tipe_produk }} {{ form.mata_uang }}. Tarif otomatis dianggap 0%; isi override manual di bawah bila diperlukan.
-          </p>
-
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#1E293B]">
-            <div>
-              <FieldLabel
-                :label="`Override Fee Entry (${form.mata_uang})`"
-                for-id="kripto-fee-entry-override"
-                keterangan="Opsional. Kosongkan untuk hitung otomatis. Isi 0 untuk transaksi bebas fee. Pada Spot, fee entry tetap bersifat Net-from-Modal."
-              />
-              <input
-                id="kripto-fee-entry-override"
-                v-model="form.fee_entry_override"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                placeholder="Otomatis dari tarif"
-                @blur="touched.fee_entry_override = true"
-                :class="kelasInput('fee_entry_override')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-              />
-              <div class="flex flex-wrap items-center justify-between gap-1 mt-1">
-                <span v-if="harusTampilError('fee_entry_override')" class="text-[11px] text-[#EF4444]">
-                  {{ errorPerField.fee_entry_override }}
-                </span>
-                <span
-                  v-else-if="feeEntryOverrideDariLama && !isKosong(form.fee_entry_override)"
-                  class="text-[11px] text-[#F59E0B]"
-                >
-                  Fee tersimpan dipertahankan
-                </span>
-                <span v-else class="text-[11px] text-[#94A3B8]">
-                  {{ isKosong(form.fee_entry_override) ? 'Mode otomatis' : 'Override aktif' }}
-                </span>
-                <button
-                  v-if="!isKosong(form.fee_entry_override)"
-                  type="button"
-                  @click="resetOverrideFeeEntry"
-                  class="text-[11px] text-[#06B6D4] hover:underline"
-                >
-                  Reset
-                </button>
-              </div>
-              <p v-if="peringatanOverrideEntry" class="text-[11px] text-[#F59E0B] mt-1">
-                {{ peringatanOverrideEntry }}
-              </p>
-            </div>
-
-            <div>
-              <FieldLabel
-                :label="`Override Fee Exit (${form.mata_uang})`"
-                for-id="kripto-fee-exit-override"
-                keterangan="Opsional untuk status Closed. Kosongkan untuk menghitung otomatis dari tarif exit (ditambah pajak jual bila ada)."
-              />
-              <input
-                id="kripto-fee-exit-override"
-                v-model="form.fee_exit_override"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                :disabled="!isStatusClosed"
-                :placeholder="isStatusClosed ? 'Otomatis dari tarif' : 'Non-aktif (Open)'"
-                @blur="touched.fee_exit_override = true"
-                :class="kelasInput('fee_exit_override')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition disabled:opacity-50 disabled:cursor-not-allowed"
-              />
-              <div class="flex flex-wrap items-center justify-between gap-1 mt-1">
-                <span v-if="harusTampilError('fee_exit_override')" class="text-[11px] text-[#EF4444]">
-                  {{ errorPerField.fee_exit_override }}
-                </span>
-                <span
-                  v-else-if="isStatusClosed && feeExitOverrideDariLama && !isKosong(form.fee_exit_override)"
-                  class="text-[11px] text-[#F59E0B]"
-                >
-                  Fee tersimpan dipertahankan
-                </span>
-                <span v-else class="text-[11px] text-[#94A3B8]">
-                  {{ !isStatusClosed ? 'Non-aktif (Open)' : isKosong(form.fee_exit_override) ? 'Mode otomatis' : 'Override aktif' }}
-                </span>
-                <button
-                  v-if="isStatusClosed && !isKosong(form.fee_exit_override)"
-                  type="button"
-                  @click="resetOverrideFeeExit"
-                  class="text-[11px] text-[#06B6D4] hover:underline"
-                >
-                  Reset
-                </button>
-              </div>
-              <p v-if="peringatanOverrideExit" class="text-[11px] text-[#F59E0B] mt-1">
-                {{ peringatanOverrideExit }}
-              </p>
-            </div>
-
-            <div>
-              <FieldLabel
-                label="Override Jumlah Koin"
-                for-id="kripto-koin-override"
-                keterangan="Opsional bila jumlah koin aktual di bukti transaksi exchange berbeda tipis dari hasil bagi otomatis. Maksimal 8 desimal."
-              />
-              <input
-                id="kripto-koin-override"
-                v-model="form.jumlah_koin_override"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                placeholder="Otomatis dari modal"
-                @blur="touched.jumlah_koin_override = true"
-                :class="kelasInput('jumlah_koin_override')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-              />
-              <div class="flex flex-wrap items-center justify-between gap-1 mt-1">
-                <span v-if="harusTampilError('jumlah_koin_override')" class="text-[11px] text-[#EF4444]">
-                  {{ errorPerField.jumlah_koin_override }}
-                </span>
-                <span
-                  v-else-if="jumlahKoinOverrideDariLama && !isKosong(form.jumlah_koin_override)"
-                  class="text-[11px] text-[#F59E0B]"
-                >
-                  Koin tersimpan dipertahankan
-                </span>
-                <span v-else class="text-[11px] text-[#94A3B8]">
-                  {{ isKosong(form.jumlah_koin_override) ? 'Mode otomatis' : 'Override aktif' }}
-                </span>
-                <button
-                  v-if="!isKosong(form.jumlah_koin_override)"
-                  type="button"
-                  @click="resetOverrideJumlahKoin"
-                  class="text-[11px] text-[#06B6D4] hover:underline"
-                >
-                  Reset
-                </button>
-              </div>
-              <p v-if="peringatanOverrideKoin" class="text-[11px] text-[#F59E0B] mt-1">
-                {{ peringatanOverrideKoin }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Seksi 4: Preview Kalkulasi Real-Time -->
-      <div class="bg-[#0B1120] p-4 rounded-lg border border-[#1E293B] space-y-4">
-        <div
-          v-if="previewKalkulasi.error"
-          class="p-3 bg-[#EF4444]/10 border border-[#EF4444]/25 rounded-lg text-xs text-[#EF4444]"
-        >
-          {{ previewKalkulasi.error }}
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Jumlah Koin"
-              keterangan="Kuantitas koin aktual setelah pembulatan 8 desimal yang dipakai untuk menghitung PnL dan disimpan ke Sheet."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F8FAFC] mt-1 break-all">
-              {{ previewKalkulasi.hasil ? formatJumlahKoin(previewKalkulasi.hasil.jumlah_koin) : '-' }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              :label="isSpot ? 'Nilai Aset Bersih' : 'Nilai Nosional'"
-              :keterangan="
-                isSpot
-                  ? 'Modal dikurangi fee entry inklusif (Net-from-Modal).'
-                  : 'Ukuran posisi aktual (jumlah koin dikali harga entry) yang menjadi dasar perhitungan fee Futures.'
-              "
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F8FAFC] mt-1">
-              {{
-                previewKalkulasi.hasil
-                  ? formatMataUang(previewKalkulasi.hasil.nilai_aset_bersih_entry, form.mata_uang)
-                  : '-'
-              }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Fee Entry"
-              :keterangan="
-                isSpot
-                  ? 'Biaya beli inklusif yang sudah termasuk dalam angka Modal Transaksi.'
-                  : 'Biaya pembukaan posisi Futures dari nilai nosional.'
-              "
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F59E0B] mt-1">
-              {{
-                previewKalkulasi.hasil
-                  ? formatMataUang(previewKalkulasi.hasil.fee_entry, form.mata_uang)
-                  : '-'
-              }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Fee Exit"
-              keterangan="Biaya penutupan posisi (termasuk pajak jual bila disetel terpisah). Hanya dihitung saat status Closed."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F59E0B] mt-1">
-              {{
-                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
-                  ? formatMataUang(previewKalkulasi.hasil.fee_exit, form.mata_uang)
-                  : '-'
-              }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Risk to Reward Ratio"
-              keterangan="Perbandingan potensi imbal hasil terhadap risiko. Bernilai 0 untuk skenario trailing stop, breakeven, atau target terbalik."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#06B6D4] mt-1">
-              {{ previewKalkulasi.hasil ? `1 : ${previewKalkulasi.hasil.risk_reward_ratio}` : '-' }}
-            </p>
-          </div>
-        </div>
-
-        <!-- Ringkasan Estimasi Profit / Loss Bersih, Persen Harga, dan ROE -->
-        <div
-          class="px-4 py-3 bg-[#172033] border rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition"
-          :class="[
-            !previewKalkulasi.hasil || previewKalkulasi.hasil.status !== 'Closed'
-              ? 'border-[#1E293B]'
-              : previewKalkulasi.hasil.profit_loss_nominal >= 0
-                ? 'border-[#22C55E]/30 bg-[#22C55E]/5'
-                : 'border-[#EF4444]/30 bg-[#EF4444]/5',
-          ]"
-        >
-          <div>
-            <p class="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Estimasi Profit / Loss Bersih (Net)
-            </p>
-            <p class="text-[11px] text-[#94A3B8]">
-              <template v-if="!isStatusClosed">
-                Posisi Open belum merealisasikan Profit/Loss hingga ditutup
-              </template>
-              <template v-else-if="isSpot">
-                (Jumlah koin x harga exit) dikurangi fee exit dan modal transaksi
-              </template>
-              <template v-else>
-                Selisih harga dikali jumlah koin dikurangi fee entry dan exit ditambah funding fee
-                ({{ formatMataUang(previewKalkulasi.hasil ? previewKalkulasi.hasil.funding_fee : 0, 'USD') }})
-              </template>
-            </p>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2 font-mono tabular-nums">
-            <span
-              class="text-lg font-bold"
-              :class="[
-                !previewKalkulasi.hasil || previewKalkulasi.hasil.status !== 'Closed'
-                  ? 'text-[#94A3B8]'
-                  : previewKalkulasi.hasil.profit_loss_nominal >= 0
-                    ? 'text-[#22C55E]'
-                    : 'text-[#EF4444]',
-              ]"
-            >
-              {{
-                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
-                  ? formatMataUang(previewKalkulasi.hasil.profit_loss_nominal, form.mata_uang)
-                  : '-'
-              }}
-            </span>
-
-            <span
-              v-if="previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'"
-              class="px-2 py-0.5 rounded text-xs font-semibold"
-              :class="
-                previewKalkulasi.hasil.profit_loss_persen >= 0
-                  ? 'bg-[#22C55E]/15 text-[#22C55E]'
-                  : 'bg-[#EF4444]/15 text-[#EF4444]'
-              "
-            >
-              {{ isSpot ? '' : 'Harga ' }}{{ previewKalkulasi.hasil.profit_loss_persen > 0 ? '+' : '' }}{{ previewKalkulasi.hasil.profit_loss_persen.toFixed(2) }}%
-            </span>
-
-            <span
-              v-if="
-                !isSpot &&
-                previewKalkulasi.hasil &&
-                previewKalkulasi.hasil.status === 'Closed' &&
-                previewKalkulasi.hasil.roe_persen !== null
-              "
-              class="px-2 py-0.5 rounded text-xs font-semibold border"
-              :class="
-                previewKalkulasi.hasil.roe_persen >= 0
-                  ? 'bg-[#06B6D4]/15 text-[#06B6D4] border-[#06B6D4]/30'
-                  : 'bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/30'
-              "
-            >
-              ROE {{ previewKalkulasi.hasil.roe_persen > 0 ? '+' : '' }}{{ previewKalkulasi.hasil.roe_persen.toFixed(2) }}%
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Peringatan Non-Pemblokir SL/TP -->
-      <div
-        v-if="previewKalkulasi.peringatan.length > 0"
-        class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-lg space-y-1"
-      >
-        <p class="text-xs font-semibold text-[#F59E0B]">
-          Peringatan Stop Loss / Take Profit (transaksi tetap dapat disimpan):
-        </p>
-        <ul class="text-xs text-[#F59E0B]/90 list-disc list-inside space-y-0.5">
-          <li v-for="pesan in previewKalkulasi.peringatan" :key="pesan">{{ pesan }}</li>
-        </ul>
-      </div>
-
-      <!-- Catatan Strategi -->
-      <div>
-        <FieldLabel
-          label="Catatan Strategi (Opsional)"
-          for-id="kripto-catatan"
-          keterangan="Dokumentasikan alasan masuk posisi, konteks sentimen atau likuiditas pasar, serta evaluasi eksekusi."
-        />
-        <textarea
-          id="kripto-catatan"
-          v-model="form.catatan"
-          rows="3"
-          placeholder="Setup entry, kondisi market, alasan penutupan, atau catatan evaluasi..."
-          class="w-full mt-1 bg-[#0B1120] border border-[#1E293B] rounded-lg p-3 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-        ></textarea>
-      </div>
-
-      <div
-        v-if="pesanErrorForm"
-        class="p-3 bg-[#EF4444]/10 border border-[#EF4444]/25 rounded-lg text-xs text-[#EF4444]"
-      >
-        {{ pesanErrorForm }}
-      </div>
-
-      <div
-        v-if="pesanSukses"
-        class="p-3 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-lg text-xs text-[#22C55E] font-semibold"
-      >
-        {{ pesanSukses }}
-      </div>
-
-      <!-- Tombol Aksi -->
-      <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3">
-        <button
-          v-if="isModeEdit"
-          type="button"
-          @click="batalEdit"
-          class="px-4 py-2.5 rounded-lg text-sm font-semibold bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
-        >
-          Batal
-        </button>
-        <button
-          type="submit"
-          :disabled="kriptoStore.sedangMenyimpan"
-          class="px-6 py-2.5 bg-[#6366F1] hover:bg-[#6366F1]/90 text-white font-semibold rounded-lg text-sm transition shadow-lg shadow-[#6366F1]/20 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none flex items-center justify-center gap-2"
-        >
-          <span
-            v-if="kriptoStore.sedangMenyimpan"
-            class="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"
-          ></span>
-          <span>
-            {{
-              kriptoStore.sedangMenyimpan
-                ? 'Menyimpan...'
-                : isModeEdit
-                  ? 'Simpan Perubahan'
-                  : 'Simpan Transaksi'
-            }}
-          </span>
-        </button>
-      </div>
+      </aside>
     </form>
-  </div>
+  </main>
 </template>

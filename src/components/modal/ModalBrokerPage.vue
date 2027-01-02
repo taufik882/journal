@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import Decimal from 'decimal.js'
 import * as apiService from '@/services/apiService'
 import { useAuthStore } from '@/stores/authStore'
@@ -40,6 +40,7 @@ const DAFTAR_SHEET_BATCH = [
 const authStore = useAuthStore()
 const configFeeStore = useConfigFeeStore()
 const modalBrokerStore = useModalBrokerStore()
+const idPrefix = useId()
 
 const transaksiSaham = ref([])
 const transaksiKripto = ref([])
@@ -59,6 +60,9 @@ const touched = ref(buatTouchedKosong())
 const pesanSukses = ref('')
 const pesanErrorForm = ref('')
 const pesanPeringatanReload = ref('')
+
+// State visual lokal untuk baris rincian tambahan pada tabel riwayat mutasi
+const idBarisTerbuka = ref(null)
 
 let timerSukses = null
 
@@ -106,12 +110,93 @@ function formatLabelTipeMutasi(tipe) {
 
 function kelasBadgeTipe(tipe) {
   if (tipe === 'Deposit') {
-    return 'bg-[#22C55E]/10 text-[#22C55E] border border-[#22C55E]/20'
+    return 'bg-profit-soft text-profit border border-profit/30'
   }
   if (tipe === 'Withdraw') {
-    return 'bg-[#EF4444]/10 text-[#EF4444] border border-[#EF4444]/20'
+    return 'bg-loss-soft text-loss border border-loss/30'
   }
-  return 'bg-[#6366F1]/10 text-[#6366F1] border border-[#6366F1]/20'
+  return 'bg-accent-soft text-info border border-accent/30'
+}
+
+/**
+ * Memformat angka input mentah ke format lokal Indonesia (titik ribuan,
+ * koma desimal) untuk baris pratinjau tanpa mengubah nilai v-model.
+ */
+function formatPratinjauInputId(nilai, maxDesimal = 0, satuan = '', opsi = {}) {
+  if (
+    nilai === null ||
+    nilai === undefined ||
+    (typeof nilai === 'string' && nilai.trim().length === 0)
+  ) {
+    return ''
+  }
+
+  let dec
+  try {
+    dec = keDecimal(nilai, 'Angka')
+  } catch {
+    return ''
+  }
+
+  const bulatkan = opsi.bulatkan === true
+  const target = bulatkan
+    ? dec.toDecimalPlaces(maxDesimal, Decimal.ROUND_HALF_UP)
+    : dec
+  const dibulatkan = bulatkan && dec.decimalPlaces() > maxDesimal
+  const desimalTampil = bulatkan
+    ? Math.min(maxDesimal, Math.max(0, target.decimalPlaces()))
+    : target.decimalPlaces()
+
+  const bagianTeks = target.abs().toFixed(desimalTampil)
+  const [bagianBulat, bagianPecahan = ''] = bagianTeks.split('.')
+  const bulatFormat = bagianBulat.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+
+  const tanda = target.isNegative() && !target.isZero() ? '-' : ''
+  const angkaFormat =
+    bagianPecahan.length > 0 ? `${bulatFormat},${bagianPecahan}` : bulatFormat
+  const teksSatuan = satuan ? ` ${satuan}` : ''
+  const catatanBulat = dibulatkan
+    ? maxDesimal === 0
+      ? ' (dibulatkan ke Rupiah penuh)'
+      : ` (dibulatkan ${maxDesimal} desimal)`
+    : ''
+
+  return `${tanda}${angkaFormat}${teksSatuan}${catatanBulat}`
+}
+
+function formatMataUangBertanda(nilai, mataUang) {
+  if (nilai === null || nilai === undefined || Number.isNaN(Number(nilai))) {
+    return '-'
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nominal')
+    if (dec.isZero()) {
+      return formatMataUang(0, mataUang)
+    }
+    const absText = formatMataUang(dec.abs().toNumber(), mataUang)
+    return dec.gt(0) ? `+${absText}` : `-${absText}`
+  } catch {
+    return '-'
+  }
+}
+
+function kelasWarnaNominal(nilai) {
+  if (nilai === null || nilai === undefined || Number.isNaN(Number(nilai))) {
+    return 'text-text-muted'
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nominal')
+    if (dec.isZero()) {
+      return 'text-text'
+    }
+    return dec.gt(0) ? 'text-profit' : 'text-loss'
+  } catch {
+    return 'text-text-muted'
+  }
+}
+
+function toggleDetailBaris(idModal) {
+  idBarisTerbuka.value = idBarisTerbuka.value === idModal ? null : idModal
 }
 
 /**
@@ -238,6 +323,25 @@ function handleGantiTipeMutasi() {
   }
 }
 
+// Menjaga agar klik ulang pada opsi tersegmentasi yang sedang aktif tidak mereset input broker
+function pilihInstrumen(inst) {
+  if (form.value.instrumen === inst) return
+  form.value.instrumen = inst
+  handleGantiInstrumen()
+}
+
+function pilihMataUang(uang) {
+  if (opsiMataUang.value.length === 1 || form.value.mata_uang === uang) return
+  form.value.mata_uang = uang
+  handleGantiMataUang()
+}
+
+function pilihTipeMutasi(tipe) {
+  if (form.value.tipe_mutasi === tipe) return
+  form.value.tipe_mutasi = tipe
+  handleGantiTipeMutasi()
+}
+
 function handlePilihBroker(event) {
   const nilai = event.target.value
   touched.value.nama_broker = true
@@ -315,9 +419,11 @@ const errorPerField = computed(() => {
   return hasil
 })
 
-const formValid = computed(() =>
-  Object.values(errorPerField.value).every((pesan) => pesan.length === 0)
+const daftarErrorSubmit = computed(() =>
+  Object.values(errorPerField.value).filter((pesan) => pesan.length > 0)
 )
+
+const formValid = computed(() => daftarErrorSubmit.value.length === 0)
 
 function harusTampilError(namaField) {
   return Boolean(
@@ -326,10 +432,17 @@ function harusTampilError(namaField) {
 }
 
 function kelasInput(namaField) {
-  if (harusTampilError(namaField)) {
-    return 'border-[#EF4444]/60 focus:border-[#EF4444] focus:ring-[#EF4444]'
+  return harusTampilError(namaField) ? 'border-loss bg-loss-soft/30' : ''
+}
+
+function kelasBadgeUnit(nonaktif = false, namaField = '') {
+  if (nonaktif) {
+    return 'bg-surface-subtle border-border text-text-muted'
   }
-  return 'border-[#1E293B] focus:border-[#6366F1] focus:ring-[#6366F1]'
+  if (namaField && harusTampilError(namaField)) {
+    return 'bg-loss-soft/50 border-loss text-loss'
+  }
+  return 'bg-surface-subtle border-border-strong text-text-muted'
 }
 
 /**
@@ -374,6 +487,34 @@ const previewMutasi = computed(() => {
       biayaAdmin: adminBulat.toNumber(),
       dampak: formatKeAngka(dampak, desimalForm.value),
       adaPembulatan: adaPembulatanNominal || adaPembulatanAdmin,
+    }
+  } catch {
+    return null
+  }
+})
+
+// Memisahkan dampak bersih tepat nol sebagai Impas agar tidak tampil hijau
+const statusDampakPreview = computed(() => {
+  if (previewMutasi.value === null) {
+    return null
+  }
+  try {
+    const dec = keDecimal(previewMutasi.value.dampak, 'Dampak')
+    if (dec.isZero()) {
+      return {
+        label: 'Impas',
+        kelasBadge: 'bg-surface-subtle text-text border border-border',
+      }
+    }
+    if (dec.gt(0)) {
+      return {
+        label: 'Menambah saldo',
+        kelasBadge: 'bg-profit-soft text-profit border border-profit/30',
+      }
+    }
+    return {
+      label: 'Mengurangi saldo',
+      kelasBadge: 'bg-loss-soft text-loss border border-loss/30',
     }
   } catch {
     return null
@@ -549,602 +690,874 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6 text-[#F8FAFC]">
-    <!-- Header Halaman -->
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#1E293B] pb-4">
-      <div>
-        <h2 class="text-xl font-bold tracking-tight text-[#F8FAFC]">Modal Broker & Mutasi Kas</h2>
-        <p class="text-xs text-[#94A3B8] mt-0.5">
-          Pemisahan saldo terealisasi, modal terikat posisi open, dan kas tersedia per akun broker
+  <main class="max-w-[1360px] mx-auto px-4 lg:px-6 py-6 space-y-6 text-text">
+    <!-- Header halaman -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-border pb-4">
+      <div class="space-y-1 min-w-0">
+        <h1 class="text-[1.375rem] font-semibold leading-[1.3] tracking-[-0.01em] text-text">
+          Modal Broker &amp; Mutasi Kas
+        </h1>
+        <p class="text-[0.8125rem] text-text-muted">
+          Pemisahan saldo terealisasi, modal terikat posisi open, dan kas tersedia per akun broker.
         </p>
       </div>
-      <div class="flex items-center gap-2">
-        <span class="px-2.5 py-1 rounded text-[11px] font-mono bg-[#172033] text-[#94A3B8] border border-[#1E293B]">
-          IDR & USD
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <span class="px-2 py-1 rounded-badge text-[11px] font-mono font-semibold bg-surface-subtle text-text-muted border border-border">
+          IDR &amp; USD
         </span>
         <button
           type="button"
           :disabled="sedangMemuatBatch"
           @click="muatDataBatch"
-          class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#172033] hover:bg-[#1E293B] border border-[#1E293B] text-[#F8FAFC] transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+          class="ledger-btn ledger-btn-secondary"
         >
           <span
             v-if="sedangMemuatBatch"
-            class="animate-spin h-3.5 w-3.5 border-2 border-[#94A3B8] border-t-transparent rounded-full"
+            class="animate-spin h-3.5 w-3.5 border-2 border-text-muted border-t-transparent rounded-full"
+            aria-hidden="true"
           ></span>
           <span>{{ sedangMemuatBatch ? 'Memuat...' : 'Muat Ulang' }}</span>
         </button>
       </div>
     </div>
 
-    <!-- Error Pemuatan Batch (L6) -->
+    <!-- Error pemuatan batch -->
     <div
       v-if="errorMuatBatch"
-      class="p-4 bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="alert"
+      class="ledger-banner ledger-banner-error flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
       <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#EF4444]">Gagal memuat data modal broker</p>
-        <p class="text-xs text-[#EF4444]/85">{{ errorMuatBatch }}</p>
+        <p class="font-semibold">Gagal memuat data modal broker</p>
+        <p class="text-xs">{{ errorMuatBatch }}</p>
       </div>
       <button
         type="button"
         :disabled="sedangMemuatBatch"
         @click="muatDataBatch"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#EF4444]/20 hover:bg-[#EF4444]/30 text-[#F8FAFC] border border-[#EF4444]/30 transition shrink-0"
+        class="ledger-btn ledger-btn-secondary shrink-0"
       >
         Coba Lagi
       </button>
     </div>
 
-    <!-- Peringatan Sinkronisasi Pasca-Simpan (L14) -->
+    <!-- Peringatan sinkronisasi pasca-simpan (sukses parsial) -->
     <div
       v-if="pesanPeringatanReload"
-      class="p-4 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="status"
+      class="ledger-banner ledger-banner-warning flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
       <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#F59E0B]">Perlu Muat Ulang Data</p>
-        <p class="text-xs text-[#F59E0B]/90">{{ pesanPeringatanReload }}</p>
+        <p class="font-semibold">Data tersimpan, perlu muat ulang</p>
+        <p class="text-xs">{{ pesanPeringatanReload }}</p>
       </div>
       <button
         type="button"
         :disabled="sedangMemuatBatch"
         @click="muatDataBatch"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#F8FAFC] border border-[#F59E0B]/30 transition shrink-0"
+        class="ledger-btn ledger-btn-secondary shrink-0"
       >
         Muat Ulang Data
       </button>
     </div>
 
-    <!-- Form Tambah / Edit Mutasi Modal -->
+    <!-- Form tambah atau edit mutasi modal: 2 kolom di desktop -->
     <form
       novalidate
       @submit.prevent="handleSubmit"
-      class="bg-[#172033] border border-[#1E293B] rounded-xl shadow-lg p-5 sm:p-6 space-y-5"
+      class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px] gap-6 items-start"
     >
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
-        <div>
-          <h3 class="text-sm font-bold text-[#F8FAFC]">
-            {{ isModeEdit ? 'Edit Mutasi Modal' : 'Catat Mutasi Modal Baru' }}
-          </h3>
-          <p class="text-xs text-[#94A3B8] mt-0.5">
-            Biaya admin diterapkan pada Deposit dan Withdraw untuk menjaga integritas arus kas
-          </p>
-        </div>
-        <div v-if="isModeEdit" class="flex items-center gap-2">
-          <span class="px-2 py-0.5 text-[10px] font-mono rounded bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/30">
-            MODE EDIT
-          </span>
+      <!-- Kolom kiri: seluruh seksi input dalam satu panel bergaris tipis -->
+      <div class="ledger-panel divide-y divide-border">
+        <div class="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-surface-subtle/50">
+          <div class="space-y-0.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-[0.9375rem] font-semibold text-text">
+                {{ isModeEdit ? 'Edit Mutasi Modal' : 'Catat Mutasi Modal Baru' }}
+              </h2>
+              <span
+                v-if="isModeEdit"
+                class="px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded-badge bg-warning-soft text-warning border border-warning/30"
+              >
+                Mode Edit
+              </span>
+            </div>
+            <p class="text-xs text-text-muted">
+              Biaya admin diterapkan pada Deposit dan Withdraw untuk menjaga integritas arus kas.
+            </p>
+          </div>
           <button
+            v-if="isModeEdit"
             type="button"
             @click="batalEdit"
-            class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
+            class="ledger-btn ledger-btn-secondary shrink-0"
           >
             Batal Edit
           </button>
         </div>
-      </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        <div>
-          <FieldLabel
-            label="Tanggal Mutasi"
-            keterangan="Tanggal efektif saldo awal, deposit, atau penarikan dana di akun broker (format WIB)."
-          />
-          <input
-            v-model="form.tanggal"
-            type="date"
-            @blur="touched.tanggal = true"
-            :class="kelasInput('tanggal')"
-            class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] font-mono focus:outline-none focus:ring-1 transition"
-          />
-          <p v-if="harusTampilError('tanggal')" class="text-[11px] text-[#EF4444] mt-1">
-            {{ errorPerField.tanggal }}
-          </p>
-        </div>
+        <!-- Seksi 1: Akun & Tipe Mutasi -->
+        <section class="p-5 space-y-4" aria-labelledby="modal-seksi-akun">
+          <h3 id="modal-seksi-akun" class="sr-only">Akun dan Tipe Mutasi</h3>
 
-        <div>
-          <FieldLabel
-            label="Instrumen"
-            keterangan="Saham wajib IDR, Forex wajib USD, dan Kripto mendukung IDR maupun USD (setara USDT)."
-          />
-          <select
-            v-model="form.instrumen"
-            @change="handleGantiInstrumen"
-            class="w-full mt-1 bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-2 text-sm text-[#F8FAFC] focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-          >
-            <option v-for="inst in ALLOWED_INSTRUMEN" :key="inst" :value="inst">
-              {{ inst }}
-            </option>
-          </select>
-        </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            <div>
+              <FieldLabel
+                :for-id="`${idPrefix}-tanggal`"
+                label="Tanggal Mutasi"
+                keterangan="Tanggal efektif saldo awal, deposit, atau penarikan dana di akun broker (format WIB)."
+              />
+              <input
+                :id="`${idPrefix}-tanggal`"
+                v-model="form.tanggal"
+                type="date"
+                :aria-invalid="harusTampilError('tanggal') ? 'true' : undefined"
+                @blur="touched.tanggal = true"
+                :class="['ledger-input ledger-num', kelasInput('tanggal')]"
+              />
+              <p v-if="harusTampilError('tanggal')" class="text-xs text-loss mt-1">
+                {{ errorPerField.tanggal }}
+              </p>
+            </div>
 
-        <div>
-          <FieldLabel
-            label="Mata Uang"
-            keterangan="Nilai IDR dibulatkan ke 0 desimal (Rupiah penuh) dan USD dibulatkan ke 2 desimal. USDT dicatat sebagai USD."
-          />
-          <select
-            v-model="form.mata_uang"
-            :disabled="opsiMataUang.length === 1"
-            @change="handleGantiMataUang"
-            class="w-full mt-1 bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-2 text-sm text-[#F8FAFC] font-mono focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <option v-for="uang in opsiMataUang" :key="uang" :value="uang">
-              {{ uang === 'USD' && form.instrumen === 'Kripto' ? 'USD (setara USDT)' : uang }}
-            </option>
-          </select>
-        </div>
+            <div>
+              <FieldLabel
+                label="Instrumen"
+                keterangan="Saham wajib IDR, Forex wajib USD, dan Kripto mendukung IDR maupun USD (setara USDT)."
+              />
+              <div
+                role="group"
+                aria-label="Pilih instrumen"
+                class="grid grid-cols-3 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  v-for="inst in ALLOWED_INSTRUMEN"
+                  :key="inst"
+                  type="button"
+                  :aria-pressed="form.instrumen === inst ? 'true' : 'false'"
+                  @click="pilihInstrumen(inst)"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="
+                    form.instrumen === inst
+                      ? 'bg-accent text-surface font-semibold'
+                      : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'
+                  "
+                >
+                  {{ inst }}
+                </button>
+              </div>
+            </div>
 
-        <div>
-          <FieldLabel
-            label="Nama Broker"
-            keterangan="Diambil dari daftar aktif Konfigurasi_Fee serta mutasi sebelumnya. Pilih input manual bila broker belum terdaftar."
-          />
-          <select
-            v-if="tampilkanDropdownBroker"
-            :value="nilaiSelectBroker"
-            @change="handlePilihBroker"
-            @blur="touched.nama_broker = true"
-            :class="kelasInput('nama_broker')"
-            class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] focus:outline-none focus:ring-1 transition"
-          >
-            <option value="">Pilih broker...</option>
-            <option v-for="nama in opsiBrokerTersedia" :key="nama" :value="nama">
-              {{ nama }}
-            </option>
-            <option :value="OPSI_BROKER_MANUAL">+ Broker lainnya (input manual)</option>
-          </select>
-          <div v-else class="mt-1 space-y-1">
+            <div>
+              <FieldLabel
+                label="Mata Uang"
+                keterangan="Nilai IDR dibulatkan ke 0 desimal (Rupiah penuh) dan USD dibulatkan ke 2 desimal. USDT dicatat sebagai USD."
+              />
+              <div
+                role="group"
+                aria-label="Pilih mata uang"
+                class="grid rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+                :class="opsiMataUang.length === 1 ? 'grid-cols-1' : 'grid-cols-2'"
+              >
+                <button
+                  v-for="uang in opsiMataUang"
+                  :key="uang"
+                  type="button"
+                  :disabled="opsiMataUang.length === 1"
+                  :aria-pressed="form.mata_uang === uang ? 'true' : 'false'"
+                  @click="pilihMataUang(uang)"
+                  class="min-h-[2.25rem] text-xs font-mono transition-colors duration-150 disabled:cursor-not-allowed"
+                  :class="
+                    opsiMataUang.length === 1
+                      ? 'bg-surface-subtle text-text-muted font-semibold'
+                      : form.mata_uang === uang
+                        ? 'bg-accent-soft text-info font-semibold cursor-pointer'
+                        : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium cursor-pointer'
+                  "
+                >
+                  {{ uang }}
+                </button>
+              </div>
+              <p v-if="form.instrumen === 'Kripto'" class="text-xs text-text-muted mt-1">
+                Untuk Kripto, USD dicatat setara USDT.
+              </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel
+                :for-id="`${idPrefix}-broker`"
+                label="Nama Broker"
+                keterangan="Diambil dari daftar aktif Konfigurasi_Fee serta mutasi sebelumnya. Pilih input manual bila broker belum terdaftar."
+              />
+              <select
+                v-if="tampilkanDropdownBroker"
+                :id="`${idPrefix}-broker`"
+                :value="nilaiSelectBroker"
+                :aria-invalid="harusTampilError('nama_broker') ? 'true' : undefined"
+                @change="handlePilihBroker"
+                @blur="touched.nama_broker = true"
+                :class="['ledger-input', kelasInput('nama_broker')]"
+              >
+                <option value="">Pilih broker...</option>
+                <option v-for="nama in opsiBrokerTersedia" :key="nama" :value="nama">
+                  {{ nama }}
+                </option>
+                <option :value="OPSI_BROKER_MANUAL">Lainnya (input manual)</option>
+              </select>
+              <div v-else class="space-y-1.5">
+                <input
+                  :id="`${idPrefix}-broker`"
+                  v-model="form.nama_broker"
+                  type="text"
+                  placeholder="Contoh: BRI Sekuritas / Triv"
+                  :aria-invalid="harusTampilError('nama_broker') ? 'true' : undefined"
+                  @blur="touched.nama_broker = true"
+                  :class="['ledger-input', kelasInput('nama_broker')]"
+                />
+                <button
+                  v-if="opsiBrokerTersedia.length > 0"
+                  type="button"
+                  @click="kembaliKeDaftarBroker"
+                  class="text-xs font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                >
+                  Pilih dari daftar broker
+                </button>
+              </div>
+              <p v-if="harusTampilError('nama_broker')" class="text-xs text-loss mt-1">
+                {{ errorPerField.nama_broker }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Tipe Mutasi"
+                keterangan="Saldo Awal untuk saldo pembuka akun, Deposit untuk dana masuk, dan Withdraw untuk penarikan dana keluar."
+              />
+              <div
+                role="group"
+                aria-label="Pilih tipe mutasi"
+                class="grid grid-cols-3 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  v-for="tipe in ALLOWED_MUTASI_MODAL"
+                  :key="tipe"
+                  type="button"
+                  :aria-pressed="form.tipe_mutasi === tipe ? 'true' : 'false'"
+                  @click="pilihTipeMutasi(tipe)"
+                  class="min-h-[2.25rem] px-1 text-xs transition-colors duration-150 cursor-pointer"
+                  :class="
+                    form.tipe_mutasi === tipe
+                      ? tipe === 'Deposit'
+                        ? 'bg-profit-soft text-profit font-semibold'
+                        : tipe === 'Withdraw'
+                          ? 'bg-loss-soft text-loss font-semibold'
+                          : 'bg-accent-soft text-info font-semibold'
+                      : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'
+                  "
+                >
+                  {{ formatLabelTipeMutasi(tipe) }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Seksi 2: Nominal, Biaya Admin & Catatan -->
+        <section class="p-5 space-y-4" aria-labelledby="modal-seksi-nominal">
+          <h3 id="modal-seksi-nominal" class="sr-only">Nominal, Biaya Admin, dan Catatan</h3>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel
+                :for-id="`${idPrefix}-nominal`"
+                label="Nominal"
+                keterangan="Jumlah pokok mutasi sebelum perhitungan biaya admin. Angka bebas diterima lalu dibulatkan sesuai aturan mata uang."
+              />
+              <div class="flex">
+                <input
+                  :id="`${idPrefix}-nominal`"
+                  v-model="form.nominal"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :placeholder="form.mata_uang === 'IDR' ? '1000000' : '100.00'"
+                  :aria-invalid="harusTampilError('nominal') ? 'true' : undefined"
+                  @blur="touched.nominal = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('nominal')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'nominal')"
+                >
+                  {{ form.mata_uang }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('nominal')" class="text-xs text-loss mt-1">
+                {{ errorPerField.nominal }}
+              </p>
+              <p
+                v-else-if="formatPratinjauInputId(form.nominal, desimalForm, form.mata_uang, { bulatkan: true })"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.nominal, desimalForm, form.mata_uang, { bulatkan: true }) }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                :for-id="`${idPrefix}-biaya-admin`"
+                label="Biaya Admin"
+                keterangan="Hanya berlaku untuk Deposit (mengurangi dana masuk) dan Withdraw (menambah dana terpotong). Diabaikan pada Saldo Awal."
+              />
+              <div class="flex">
+                <input
+                  :id="`${idPrefix}-biaya-admin`"
+                  v-model="form.biaya_admin"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  :disabled="isSaldoAwal"
+                  placeholder="0"
+                  :aria-invalid="harusTampilError('biaya_admin') ? 'true' : undefined"
+                  @blur="touched.biaya_admin = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('biaya_admin')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(isSaldoAwal, 'biaya_admin')"
+                >
+                  {{ form.mata_uang }}
+                </span>
+              </div>
+              <p v-if="harusTampilError('biaya_admin')" class="text-xs text-loss mt-1">
+                {{ errorPerField.biaya_admin }}
+              </p>
+              <p v-else-if="isSaldoAwal" class="text-xs text-text-muted mt-1">
+                Tidak berlaku untuk Saldo Awal.
+              </p>
+              <p
+                v-else-if="formatPratinjauInputId(form.biaya_admin, desimalForm, form.mata_uang, { bulatkan: true })"
+                class="text-xs ledger-num text-text mt-1"
+              >
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.biaya_admin, desimalForm, form.mata_uang, { bulatkan: true }) }}
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel
+              :for-id="`${idPrefix}-catatan`"
+              label="Catatan (Opsional)"
+              keterangan="Referensi singkat seperti bank pengirim, jaringan transfer, atau keterangan penyesuaian saldo."
+            />
             <input
-              v-model="form.nama_broker"
+              :id="`${idPrefix}-catatan`"
+              v-model="form.catatan"
               type="text"
-              placeholder="Contoh: BRI Sekuritas / Triv"
-              @blur="touched.nama_broker = true"
-              :class="kelasInput('nama_broker')"
-              class="w-full bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:ring-1 transition"
+              placeholder="Contoh: Transfer via BI-Fast / top up margin bulanan"
+              class="ledger-input"
             />
-            <button
-              v-if="opsiBrokerTersedia.length > 0"
-              type="button"
-              @click="kembaliKeDaftarBroker"
-              class="text-[11px] text-[#06B6D4] hover:underline"
+          </div>
+        </section>
+      </div>
+
+      <!-- Kolom kanan: ringkasan dampak bersih sticky, banner status, dan tombol simpan -->
+      <aside aria-label="Ringkasan mutasi dan simpan" class="space-y-4 lg:sticky lg:top-[7rem]">
+        <div class="ledger-panel overflow-hidden">
+          <div class="px-5 py-3 bg-surface-subtle/70 border-b border-border flex items-center justify-between gap-2">
+            <h2 class="text-[0.8125rem] font-semibold text-text">Ringkasan Mutasi</h2>
+            <span class="text-[11px] font-mono text-text-muted">
+              {{ form.instrumen }} / {{ form.mata_uang }}
+            </span>
+          </div>
+
+          <div class="px-5 py-4 border-b border-border space-y-2">
+            <p class="ledger-label">Dampak Bersih ke Saldo</p>
+            <p
+              class="text-[1.5rem] font-semibold leading-tight tracking-[-0.01em] ledger-num"
+              :class="previewMutasi === null ? 'text-text-muted' : kelasWarnaNominal(previewMutasi.dampak)"
             >
-              Pilih dari daftar broker
-            </button>
-          </div>
-          <p v-if="harusTampilError('nama_broker')" class="text-[11px] text-[#EF4444] mt-1">
-            {{ errorPerField.nama_broker }}
-          </p>
-        </div>
+              {{
+                previewMutasi !== null
+                  ? formatMataUangBertanda(previewMutasi.dampak, form.mata_uang)
+                  : '-'
+              }}
+            </p>
 
-        <div>
-          <FieldLabel
-            label="Tipe Mutasi"
-            keterangan="Saldo Awal untuk saldo pembuka akun, Deposit untuk dana masuk, dan Withdraw untuk penarikan dana keluar."
-          />
-          <select
-            v-model="form.tipe_mutasi"
-            @change="handleGantiTipeMutasi"
-            class="w-full mt-1 bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-2 text-sm text-[#F8FAFC] focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-          >
-            <option v-for="tipe in ALLOWED_MUTASI_MODAL" :key="tipe" :value="tipe">
-              {{ formatLabelTipeMutasi(tipe) }}
-            </option>
-          </select>
-        </div>
+            <div v-if="statusDampakPreview" class="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                class="px-1.5 py-0.5 rounded-badge font-semibold"
+                :class="statusDampakPreview.kelasBadge"
+              >
+                {{ statusDampakPreview.label }}
+              </span>
+            </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <FieldLabel
-              :label="`Nominal (${form.mata_uang})`"
-              keterangan="Jumlah pokok mutasi sebelum perhitungan biaya admin. Angka bebas diterima lalu dibulatkan sesuai aturan mata uang."
-            />
-            <input
-              v-model="form.nominal"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :placeholder="form.mata_uang === 'IDR' ? '1000000' : '100.00'"
-              @blur="touched.nominal = true"
-              :class="kelasInput('nominal')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('nominal')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.nominal }}
+            <p v-if="previewMutasi?.adaPembulatan" class="text-xs text-warning">
+              {{
+                desimalForm === 0
+                  ? 'Nominal atau biaya admin akan dibulatkan ke Rupiah penuh saat disimpan.'
+                  : `Nominal atau biaya admin akan dibulatkan ke ${desimalForm} desimal saat disimpan.`
+              }}
+            </p>
+            <p v-else class="text-xs text-text-muted leading-relaxed">
+              {{
+                form.tipe_mutasi === 'Deposit'
+                  ? 'Dampak bersih = Nominal dikurangi Biaya Admin.'
+                  : form.tipe_mutasi === 'Withdraw'
+                    ? 'Dampak bersih = -(Nominal ditambah Biaya Admin).'
+                    : 'Saldo Awal dicatat penuh tanpa potongan biaya admin.'
+              }}
             </p>
           </div>
 
-          <div>
-            <FieldLabel
-              :label="`Biaya Admin (${form.mata_uang})`"
-              keterangan="Hanya berlaku untuk Deposit (mengurangi dana masuk) dan Withdraw (menambah dana terpotong). Diabaikan pada Saldo Awal."
-            />
-            <input
-              v-model="form.biaya_admin"
-              type="number"
-              step="any"
-              inputmode="decimal"
-              :disabled="isSaldoAwal"
-              placeholder="0"
-              @blur="touched.biaya_admin = true"
-              :class="kelasInput('biaya_admin')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <p v-if="harusTampilError('biaya_admin')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.biaya_admin }}
-            </p>
-          </div>
+          <dl class="px-5 divide-y divide-border/70 text-[0.8125rem]">
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="text-text-muted">Broker</dt>
+              <dd class="font-medium text-text text-right truncate max-w-[60%]">
+                {{ String(form.nama_broker ?? '').trim() || '-' }}
+              </dd>
+            </div>
+            <div class="py-2.5 flex items-center justify-between gap-3">
+              <dt class="text-text-muted">Tipe Mutasi</dt>
+              <dd>
+                <span
+                  class="px-1.5 py-0.5 text-[11px] font-semibold rounded-badge"
+                  :class="kelasBadgeTipe(form.tipe_mutasi)"
+                >
+                  {{ formatLabelTipeMutasi(form.tipe_mutasi) }}
+                </span>
+              </dd>
+            </div>
+            <div class="py-2.5 flex items-center justify-between gap-3">
+              <dt class="text-text-muted">Nominal Pokok</dt>
+              <dd class="ledger-num font-medium text-text text-right">
+                {{
+                  previewMutasi !== null
+                    ? formatMataUang(previewMutasi.nominal, form.mata_uang)
+                    : '-'
+                }}
+              </dd>
+            </div>
+            <div class="py-2.5 flex items-center justify-between gap-3">
+              <dt class="text-text-muted">Biaya Admin</dt>
+              <dd class="ledger-num font-medium text-text-muted text-right">
+                {{
+                  previewMutasi !== null
+                    ? isSaldoAwal
+                      ? '-'
+                      : formatMataUang(previewMutasi.biayaAdmin, form.mata_uang)
+                    : '-'
+                }}
+              </dd>
+            </div>
+          </dl>
         </div>
-      </div>
 
-      <!-- Catatan & Preview Dampak Bersih -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-        <div class="lg:col-span-2">
-          <FieldLabel
-            label="Catatan (Opsional)"
-            keterangan="Referensi singkat seperti bank pengirim, jaringan transfer, atau keterangan penyesuaian saldo."
-          />
-          <input
-            v-model="form.catatan"
-            type="text"
-            placeholder="Contoh: Transfer via BI-Fast / top up margin bulanan"
-            class="w-full mt-1 bg-[#0B1120] border border-[#1E293B] rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-          />
+        <!-- Ringkasan error validasi saat submit -->
+        <div
+          v-if="pernahSubmit && daftarErrorSubmit.length > 0"
+          role="alert"
+          class="ledger-banner ledger-banner-error space-y-1"
+        >
+          <p class="font-semibold">Lengkapi parameter mutasi berikut:</p>
+          <ul class="text-xs list-disc list-inside space-y-0.5">
+            <li v-for="pesan in daftarErrorSubmit" :key="pesan">{{ pesan }}</li>
+          </ul>
         </div>
 
-        <div class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-3 space-y-1">
-          <div class="flex items-center justify-between text-[11px] text-[#94A3B8]">
-            <span>Dampak Bersih ke Saldo</span>
-            <span class="font-mono">{{ form.mata_uang }}</span>
-          </div>
-          <p
-            class="text-base font-bold font-mono tabular-nums"
-            :class="[
-              previewMutasi === null
-                ? 'text-[#94A3B8]'
-                : previewMutasi.dampak >= 0
-                  ? 'text-[#22C55E]'
-                  : 'text-[#EF4444]',
-            ]"
+        <div
+          v-if="pesanErrorForm"
+          role="alert"
+          class="ledger-banner ledger-banner-error"
+        >
+          {{ pesanErrorForm }}
+        </div>
+
+        <div
+          v-if="pesanSukses"
+          role="status"
+          class="ledger-banner ledger-banner-success font-semibold"
+        >
+          {{ pesanSukses }}
+        </div>
+
+        <div class="space-y-2">
+          <button
+            type="submit"
+            :disabled="modalBrokerStore.sedangMenyimpan"
+            class="ledger-btn ledger-btn-primary w-full min-h-[2.625rem]"
           >
-            <template v-if="previewMutasi !== null">
-              {{ previewMutasi.dampak > 0 ? '+' : '' }}{{ formatMataUang(previewMutasi.dampak, form.mata_uang) }}
-            </template>
-            <template v-else>-</template>
-          </p>
-          <p v-if="previewMutasi?.adaPembulatan" class="text-[11px] text-[#F59E0B]">
-            Akan dibulatkan ke {{ desimalForm }} desimal saat disimpan.
-          </p>
+            <span
+              v-if="modalBrokerStore.sedangMenyimpan"
+              class="animate-spin h-4 w-4 border-2 border-surface border-t-transparent rounded-full"
+              aria-hidden="true"
+            ></span>
+            <span>
+              {{
+                modalBrokerStore.sedangMenyimpan
+                  ? 'Menyimpan...'
+                  : isModeEdit
+                    ? 'Simpan Perubahan'
+                    : 'Simpan Mutasi Modal'
+              }}
+            </span>
+          </button>
+
+          <button
+            v-if="isModeEdit"
+            type="button"
+            @click="batalEdit"
+            class="ledger-btn ledger-btn-secondary w-full"
+          >
+            Batal
+          </button>
         </div>
-      </div>
-
-      <div
-        v-if="pesanErrorForm"
-        class="p-3 bg-[#EF4444]/10 border border-[#EF4444]/25 rounded-lg text-xs text-[#EF4444]"
-      >
-        {{ pesanErrorForm }}
-      </div>
-
-      <div
-        v-if="pesanSukses"
-        class="p-3 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-lg text-xs text-[#22C55E] font-semibold"
-      >
-        {{ pesanSukses }}
-      </div>
-
-      <div class="flex items-center justify-end gap-3 pt-1">
-        <button
-          v-if="isModeEdit"
-          type="button"
-          @click="batalEdit"
-          class="px-4 py-2.5 rounded-lg text-sm font-semibold bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
-        >
-          Batal
-        </button>
-        <button
-          type="submit"
-          :disabled="modalBrokerStore.sedangMenyimpan"
-          class="px-5 py-2.5 bg-[#6366F1] hover:bg-[#6366F1]/90 text-white font-semibold rounded-lg text-sm transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-        >
-          <span
-            v-if="modalBrokerStore.sedangMenyimpan"
-            class="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"
-          ></span>
-          <span>
-            {{
-              modalBrokerStore.sedangMenyimpan
-                ? 'Menyimpan...'
-                : isModeEdit
-                  ? 'Simpan Perubahan'
-                  : 'Simpan Mutasi Modal'
-            }}
-          </span>
-        </button>
-      </div>
+      </aside>
     </form>
 
-    <!-- Filter Instrumen -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-2">
+    <!-- Filter instrumen untuk ringkasan saldo dan tabel riwayat mutasi -->
+    <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+      <div
+        role="group"
+        aria-label="Filter instrumen modal broker"
+        class="inline-flex flex-wrap items-center rounded-control border border-border bg-surface overflow-hidden divide-x divide-border"
+      >
         <button
           v-for="tab in FILTER_INSTRUMEN"
           :key="tab"
           type="button"
+          :aria-pressed="filterInstrumen === tab ? 'true' : 'false'"
           @click="filterInstrumen = tab"
-          class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition"
+          class="px-3.5 py-2 text-xs transition-colors duration-150 cursor-pointer"
           :class="
             filterInstrumen === tab
-              ? 'bg-[#6366F1] text-white border-[#6366F1]'
-              : 'bg-[#172033] text-[#94A3B8] border-[#1E293B] hover:text-[#F8FAFC]'
+              ? 'bg-accent text-surface font-semibold'
+              : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'
           "
         >
           {{ tab }}
         </button>
       </div>
-      <span v-if="berhasilMuatAwal" class="text-[11px] font-mono text-[#94A3B8]">
-        {{ daftarKelompokTerfilter.length }} KELOMPOK BROKER
+      <span v-if="berhasilMuatAwal" class="text-xs ledger-num text-text-muted">
+        {{ daftarKelompokTerfilter.length }} kelompok broker
       </span>
     </div>
 
-    <!-- Peringatan Validasi Data Sheet (Bila Ada Baris Bermasalah) -->
+    <!-- Peringatan integritas data sheet bila ada baris bermasalah -->
     <div
       v-if="berhasilMuatAwal && daftarPeringatanData.length > 0"
-      class="p-4 bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-xl space-y-1.5"
+      role="status"
+      class="ledger-banner ledger-banner-warning space-y-1.5"
     >
-      <p class="text-xs font-semibold text-[#F59E0B]">
-        Catatan Integritas Data ({{ daftarPeringatanData.length }})
+      <p class="font-semibold">
+        Catatan integritas data ({{ daftarPeringatanData.length }})
       </p>
-      <ul class="text-xs text-[#F59E0B]/90 list-disc list-inside space-y-0.5">
+      <ul class="text-xs list-disc list-inside space-y-0.5">
         <li v-for="(pesan, idx) in daftarPeringatanData" :key="idx">{{ pesan }}</li>
       </ul>
     </div>
 
-    <!-- Skeleton Loading State -->
-    <div v-if="sedangMemuatBatch && !berhasilMuatAwal" class="space-y-6 animate-pulse">
+    <!-- Kerangka muat awal statis tanpa animasi pulse -->
+    <div
+      v-if="sedangMemuatBatch && !berhasilMuatAwal"
+      role="status"
+      aria-label="Memuat data modal broker"
+      class="space-y-6"
+    >
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="h-44 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
-        <div class="h-44 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
+        <div v-for="n in 2" :key="`sk-grup-${n}`" class="ledger-panel p-5 space-y-4">
+          <div class="h-4 w-44 rounded-badge bg-surface-subtle"></div>
+          <div class="grid grid-cols-3 gap-3">
+            <div v-for="m in 3" :key="`sk-m-${m}`" class="h-12 rounded-control bg-row-zebra"></div>
+          </div>
+          <div class="grid grid-cols-3 gap-3">
+            <div v-for="k in 6" :key="`sk-k-${k}`" class="h-6 rounded-badge bg-row-zebra"></div>
+          </div>
+        </div>
       </div>
-      <div class="h-56 bg-[#172033] rounded-xl border border-[#1E293B]"></div>
+      <div class="ledger-panel p-5 space-y-3">
+        <div class="h-4 w-40 rounded-badge bg-surface-subtle"></div>
+        <div v-for="r in 4" :key="`sk-row-${r}`" class="h-9 rounded-control bg-row-zebra"></div>
+      </div>
     </div>
 
     <template v-else-if="berhasilMuatAwal">
-      <!-- Ringkasan 3 Indikator per (nama_broker, instrumen, mata_uang) -->
-      <div v-if="daftarKelompokTerfilter.length > 0" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <article
-          v-for="grup in daftarKelompokTerfilter"
-          :key="grup.kunci"
-          class="bg-[#172033] border border-[#1E293B] rounded-xl p-5 space-y-4 shadow-lg"
+      <!-- Ringkasan 3 indikator per (nama_broker, instrumen, mata_uang) -->
+      <section aria-labelledby="modal-seksi-ringkasan" class="space-y-3">
+        <h2 id="modal-seksi-ringkasan" class="sr-only">Ringkasan Saldo per Akun Broker</h2>
+
+        <div
+          v-if="daftarKelompokTerfilter.length > 0"
+          class="grid grid-cols-1 lg:grid-cols-2 gap-4"
         >
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
-            <div class="flex items-center gap-2 min-w-0">
-              <h3 class="text-sm font-bold text-[#F8FAFC] truncate">{{ grup.nama_broker }}</h3>
-              <span class="px-2 py-0.5 text-[10px] font-mono rounded bg-[#0B1120] border border-[#1E293B] text-[#94A3B8]">
-                {{ grup.instrumen }}
-              </span>
-              <span class="px-2 py-0.5 text-[10px] font-mono rounded bg-[#6366F1]/10 border border-[#6366F1]/20 text-[#6366F1]">
-                {{ grup.mata_uang }}
-              </span>
-            </div>
-            <div class="flex items-center gap-2 text-[10px] font-mono text-[#94A3B8]">
-              <span>{{ grup.jumlahOpen }} OPEN</span>
-              <span>{{ grup.jumlahClosed }} CLOSED</span>
-            </div>
-          </div>
-
-          <!-- 3 Indikator Utama -->
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-3">
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Saldo Terealisasi
-              </p>
-              <p
-                class="text-sm font-bold font-mono tabular-nums mt-1"
-                :class="grup.saldoTerealisasi >= 0 ? 'text-[#F8FAFC]' : 'text-[#EF4444]'"
-              >
-                {{ formatMataUang(grup.saldoTerealisasi, grup.mata_uang) }}
-              </p>
+          <article
+            v-for="grup in daftarKelompokTerfilter"
+            :key="grup.kunci"
+            class="ledger-panel overflow-hidden"
+          >
+            <div class="px-5 py-3.5 bg-surface-subtle/70 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <h3 class="text-[0.9375rem] font-semibold text-text truncate">
+                  {{ grup.nama_broker }}
+                </h3>
+                <span class="px-1.5 py-0.5 text-[11px] font-medium rounded-badge bg-surface text-text-muted border border-border">
+                  {{ grup.instrumen }}
+                </span>
+                <span class="px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded-badge bg-surface text-text-muted border border-border">
+                  {{ grup.mata_uang }}
+                </span>
+              </div>
+              <div class="flex items-center gap-3 text-xs ledger-num text-text-muted shrink-0">
+                <span>{{ grup.jumlahOpen }} Open</span>
+                <span>{{ grup.jumlahClosed }} Closed</span>
+              </div>
             </div>
 
-            <div class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-3">
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Modal Terikat Open
-              </p>
-              <p class="text-sm font-bold font-mono tabular-nums mt-1 text-[#06B6D4]">
-                {{ formatMataUang(grup.modalTerikatOpen, grup.mata_uang) }}
-              </p>
+            <!-- 3 indikator utama datar dengan pembatas garis tipis -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border border-b border-border">
+              <div class="px-5 py-3.5 space-y-1">
+                <p class="ledger-label">Saldo Terealisasi</p>
+                <p
+                  class="text-[1.0625rem] font-semibold ledger-num"
+                  :class="grup.saldoTerealisasi < 0 ? 'text-loss' : 'text-text'"
+                >
+                  {{ formatMataUang(grup.saldoTerealisasi, grup.mata_uang) }}
+                </p>
+              </div>
+
+              <div class="px-5 py-3.5 space-y-1">
+                <p class="ledger-label">Modal Terikat Open</p>
+                <p
+                  class="text-[1.0625rem] font-semibold ledger-num"
+                  :class="grup.modalTerikatOpen > 0 ? 'text-info' : 'text-text'"
+                >
+                  {{ formatMataUang(grup.modalTerikatOpen, grup.mata_uang) }}
+                </p>
+              </div>
+
+              <div class="px-5 py-3.5 space-y-1">
+                <p class="ledger-label">Kas Tersedia</p>
+                <p
+                  class="text-[1.0625rem] font-semibold ledger-num"
+                  :class="kelasWarnaNominal(grup.kasTersedia)"
+                >
+                  {{ formatMataUang(grup.kasTersedia, grup.mata_uang) }}
+                </p>
+              </div>
             </div>
 
-            <div class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-3">
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Kas Tersedia
-              </p>
-              <p
-                class="text-sm font-bold font-mono tabular-nums mt-1"
-                :class="grup.kasTersedia >= 0 ? 'text-[#22C55E]' : 'text-[#EF4444]'"
-              >
-                {{ formatMataUang(grup.kasTersedia, grup.mata_uang) }}
-              </p>
-            </div>
-          </div>
+            <!-- Rincian 6 komponen perhitungan -->
+            <dl class="px-5 py-3.5 bg-row-zebra/40 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5 text-xs">
+              <div class="space-y-0.5">
+                <dt class="text-text-muted">Saldo Awal</dt>
+                <dd class="ledger-num font-medium text-text">
+                  {{ formatMataUang(grup.saldoAwal, grup.mata_uang) }}
+                </dd>
+              </div>
+              <div class="space-y-0.5">
+                <dt class="text-text-muted">Deposit Bersih</dt>
+                <dd
+                  class="ledger-num font-medium"
+                  :class="grup.totalDepositBersih > 0 ? 'text-profit' : 'text-text'"
+                >
+                  {{ formatMataUang(grup.totalDepositBersih, grup.mata_uang) }}
+                </dd>
+              </div>
+              <div class="space-y-0.5">
+                <dt class="text-text-muted">Withdraw (+Admin)</dt>
+                <dd
+                  class="ledger-num font-medium"
+                  :class="grup.totalWithdrawTotal > 0 ? 'text-loss' : 'text-text'"
+                >
+                  {{ formatMataUang(grup.totalWithdrawTotal, grup.mata_uang) }}
+                </dd>
+              </div>
+              <div class="space-y-0.5">
+                <dt class="text-text-muted">Total Biaya Admin</dt>
+                <dd class="ledger-num text-text-muted">
+                  {{ formatMataUang(grup.totalBiayaAdmin, grup.mata_uang) }}
+                </dd>
+              </div>
+              <div class="space-y-0.5">
+                <dt class="text-text-muted">PnL Closed (Net)</dt>
+                <dd
+                  class="ledger-num font-semibold"
+                  :class="kelasWarnaNominal(grup.totalProfitLossTerealisasi)"
+                >
+                  {{ formatMataUangBertanda(grup.totalProfitLossTerealisasi, grup.mata_uang) }}
+                </dd>
+              </div>
+              <div class="space-y-0.5">
+                <dt class="text-text-muted">Fee Entry Open</dt>
+                <dd
+                  class="ledger-num font-medium"
+                  :class="grup.totalFeeEntryOpen > 0 ? 'text-warning' : 'text-text-muted'"
+                >
+                  {{ formatMataUang(grup.totalFeeEntryOpen, grup.mata_uang) }}
+                </dd>
+              </div>
+            </dl>
+          </article>
+        </div>
 
-          <!-- Rincian Komponen Perhitungan -->
-          <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-[11px] pt-1">
-            <div>
-              <dt class="text-[#94A3B8]">Saldo Awal</dt>
-              <dd class="font-mono tabular-nums text-[#F8FAFC]">
-                {{ formatMataUang(grup.saldoAwal, grup.mata_uang) }}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Deposit Bersih</dt>
-              <dd class="font-mono tabular-nums text-[#22C55E]">
-                {{ formatMataUang(grup.totalDepositBersih, grup.mata_uang) }}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Withdraw (+Admin)</dt>
-              <dd class="font-mono tabular-nums text-[#EF4444]">
-                {{ formatMataUang(grup.totalWithdrawTotal, grup.mata_uang) }}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Total Biaya Admin</dt>
-              <dd class="font-mono tabular-nums text-[#94A3B8]">
-                {{ formatMataUang(grup.totalBiayaAdmin, grup.mata_uang) }}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">PnL Closed (Net)</dt>
-              <dd
-                class="font-mono tabular-nums font-semibold"
-                :class="grup.totalProfitLossTerealisasi >= 0 ? 'text-[#22C55E]' : 'text-[#EF4444]'"
-              >
-                {{ formatMataUang(grup.totalProfitLossTerealisasi, grup.mata_uang) }}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-[#94A3B8]">Fee Entry Open</dt>
-              <dd class="font-mono tabular-nums text-[#F59E0B]">
-                {{ formatMataUang(grup.totalFeeEntryOpen, grup.mata_uang) }}
-              </dd>
-            </div>
-          </dl>
-        </article>
-      </div>
+        <div
+          v-else
+          class="ledger-panel p-8 text-center text-xs text-text-muted"
+        >
+          Belum ada data broker untuk filter ini.
+        </div>
+      </section>
 
-      <div
-        v-else
-        class="bg-[#172033] border border-[#1E293B] rounded-xl p-8 text-center text-xs text-[#94A3B8] font-mono"
-      >
-        BELUM ADA DATA BROKER UNTUK FILTER INI
-      </div>
-
-      <!-- Tabel Riwayat Mutasi Modal -->
-      <div class="bg-[#172033] rounded-xl border border-[#1E293B] shadow-lg overflow-hidden">
-        <div class="px-5 py-4 border-b border-[#1E293B] bg-[#0B1120]/40 flex items-center justify-between">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+      <!-- Tabel riwayat mutasi modal dengan baris detail yang dapat dibuka -->
+      <section aria-labelledby="modal-seksi-riwayat" class="ledger-panel overflow-hidden">
+        <div class="px-5 py-3.5 bg-surface-subtle/70 border-b border-border flex items-center justify-between gap-2">
+          <h2 id="modal-seksi-riwayat" class="text-[0.9375rem] font-semibold text-text">
             Riwayat Mutasi Modal
-          </h3>
-          <span class="text-[10px] font-mono text-[#94A3B8]">
-            {{ daftarModalTerfilter.length }} ENTRI
+          </h2>
+          <span class="text-xs ledger-num text-text-muted">
+            {{ daftarModalTerfilter.length }} entri
           </span>
         </div>
 
-        <div class="overflow-x-auto">
-          <table class="w-full text-left border-collapse">
+        <div v-if="daftarModalTerfilter.length > 0" class="overflow-x-auto">
+          <table class="w-full min-w-[860px] text-left border-collapse">
             <thead>
-              <tr class="border-b border-[#1E293B] bg-[#0B1120]/20 text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                <th class="py-3 px-4">Tanggal</th>
-                <th class="py-3 px-4">Broker</th>
-                <th class="py-3 px-4">Instrumen</th>
-                <th class="py-3 px-4">Tipe</th>
-                <th class="py-3 px-4 text-right">Nominal</th>
-                <th class="py-3 px-4 text-right">Biaya Admin</th>
-                <th class="py-3 px-4 text-right">Dampak Bersih</th>
-                <th class="py-3 px-4">Catatan</th>
-                <th class="py-3 px-4 text-center">Aksi</th>
+              <tr class="border-b border-border bg-row-zebra text-[11px] font-semibold uppercase tracking-[0.04em] text-text-muted">
+                <th scope="col" class="py-2.5 px-4 whitespace-nowrap">Tanggal</th>
+                <th scope="col" class="py-2.5 px-4 whitespace-nowrap">Broker</th>
+                <th scope="col" class="py-2.5 px-4 whitespace-nowrap">Instrumen</th>
+                <th scope="col" class="py-2.5 px-4 whitespace-nowrap">Tipe</th>
+                <th scope="col" class="py-2.5 px-4 text-right whitespace-nowrap">Nominal</th>
+                <th scope="col" class="py-2.5 px-4 text-right whitespace-nowrap">Biaya Admin</th>
+                <th scope="col" class="py-2.5 px-4 text-right whitespace-nowrap">Dampak Bersih</th>
+                <th scope="col" class="py-2.5 px-4">Catatan</th>
+                <th scope="col" class="py-2.5 px-4 text-right whitespace-nowrap">Aksi</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-[#1E293B]/60 text-xs font-mono">
-              <tr
-                v-for="item in daftarModalTerfilter"
-                :key="item.id_modal"
-                class="hover:bg-[#1E293B]/40 transition-colors"
-                :class="idSedangDiedit === item.id_modal ? 'bg-[#6366F1]/10' : ''"
-              >
-                <td class="py-3 px-4 text-[#94A3B8] whitespace-nowrap">
-                  {{ formatTanggalTampilan(item.tanggal) }}
-                </td>
-                <td class="py-3 px-4 font-sans font-semibold text-[#F8FAFC] whitespace-nowrap">
-                  {{ item.nama_broker }}
-                </td>
-                <td class="py-3 px-4 whitespace-nowrap">
-                  <span class="text-[#94A3B8]">{{ item.instrumen }}</span>
-                  <span class="ml-1.5 text-[10px] text-[#6366F1]">{{ item.mata_uang }}</span>
-                </td>
-                <td class="py-3 px-4 whitespace-nowrap">
-                  <span
-                    class="px-2 py-0.5 text-[10px] rounded font-bold"
-                    :class="kelasBadgeTipe(item.tipe_mutasi)"
-                  >
-                    {{ formatLabelTipeMutasi(item.tipe_mutasi) }}
-                  </span>
-                </td>
-                <td class="py-3 px-4 text-right tabular-nums text-[#F8FAFC] whitespace-nowrap">
-                  {{ formatMataUang(item.nominal, item.mata_uang) }}
-                </td>
-                <td class="py-3 px-4 text-right tabular-nums text-[#94A3B8] whitespace-nowrap">
-                  <template v-if="item.tipe_mutasi === 'Saldo_Awal' && !isAdminSaldoAwalTersisa(item)">
-                    -
-                  </template>
-                  <template v-else-if="isAdminSaldoAwalTersisa(item)">
-                    <span>{{ formatMataUang(item.biaya_admin, item.mata_uang) }}</span>
-                    <span class="block text-[10px] text-[#F59E0B] font-sans">diabaikan</span>
-                  </template>
-                  <template v-else>
-                    {{ formatMataUang(item.biaya_admin ?? 0, item.mata_uang) }}
-                  </template>
-                </td>
-                <td
-                  class="py-3 px-4 text-right tabular-nums font-bold whitespace-nowrap"
+            <tbody class="divide-y divide-border/70 text-xs">
+              <template v-for="(item, idx) in daftarModalTerfilter" :key="item.id_modal">
+                <tr
+                  class="transition-colors"
                   :class="
-                    hitungDampakBaris(item) === null
-                      ? 'text-[#94A3B8]'
-                      : hitungDampakBaris(item) >= 0
-                        ? 'text-[#22C55E]'
-                        : 'text-[#EF4444]'
+                    idSedangDiedit === item.id_modal
+                      ? 'bg-warning-soft/50'
+                      : idx % 2 === 1
+                        ? 'bg-row-zebra/40 hover:bg-surface-subtle/70'
+                        : 'bg-surface hover:bg-surface-subtle/70'
                   "
                 >
-                  <template v-if="hitungDampakBaris(item) !== null">
-                    {{ hitungDampakBaris(item) > 0 ? '+' : '' }}{{ formatMataUang(hitungDampakBaris(item), item.mata_uang) }}
-                  </template>
-                  <template v-else>-</template>
-                </td>
-                <td class="py-3 px-4 font-sans text-[#94A3B8] max-w-xs truncate">
-                  {{ item.catatan || '-' }}
-                </td>
-                <td class="py-3 px-4 text-center whitespace-nowrap">
-                  <button
-                    type="button"
-                    @click="mulaiEditMutasi(item)"
-                    class="px-2.5 py-1 rounded bg-[#0B1120] border border-[#1E293B] text-[11px] font-sans font-semibold text-[#06B6D4] hover:border-[#06B6D4]/50 hover:bg-[#06B6D4]/10 transition"
+                  <td class="py-3 px-4 ledger-num text-text-muted whitespace-nowrap">
+                    {{ formatTanggalTampilan(item.tanggal) }}
+                  </td>
+                  <td class="py-3 px-4 font-semibold text-text whitespace-nowrap">
+                    {{ item.nama_broker }}
+                  </td>
+                  <td class="py-3 px-4 whitespace-nowrap">
+                    <span class="text-text">{{ item.instrumen }}</span>
+                    <span class="ml-1.5 text-[11px] font-mono text-text-muted">{{ item.mata_uang }}</span>
+                  </td>
+                  <td class="py-3 px-4 whitespace-nowrap">
+                    <span
+                      class="px-1.5 py-0.5 text-[11px] rounded-badge font-semibold"
+                      :class="kelasBadgeTipe(item.tipe_mutasi)"
+                    >
+                      {{ formatLabelTipeMutasi(item.tipe_mutasi) }}
+                    </span>
+                  </td>
+                  <td class="py-3 px-4 text-right ledger-num text-text whitespace-nowrap">
+                    {{ formatMataUang(item.nominal, item.mata_uang) }}
+                  </td>
+                  <td class="py-3 px-4 text-right ledger-num text-text-muted whitespace-nowrap">
+                    <template v-if="item.tipe_mutasi === 'Saldo_Awal' && !isAdminSaldoAwalTersisa(item)">
+                      -
+                    </template>
+                    <template v-else-if="isAdminSaldoAwalTersisa(item)">
+                      <span>{{ formatMataUang(item.biaya_admin, item.mata_uang) }}</span>
+                      <span class="block text-[11px] text-warning font-sans">diabaikan</span>
+                    </template>
+                    <template v-else>
+                      {{ formatMataUang(item.biaya_admin ?? 0, item.mata_uang) }}
+                    </template>
+                  </td>
+                  <td
+                    class="py-3 px-4 text-right ledger-num font-semibold whitespace-nowrap"
+                    :class="kelasWarnaNominal(hitungDampakBaris(item))"
                   >
-                    Edit
-                  </button>
-                </td>
-              </tr>
+                    {{ formatMataUangBertanda(hitungDampakBaris(item), item.mata_uang) }}
+                  </td>
+                  <td class="py-3 px-4 text-text-muted max-w-[200px] truncate">
+                    {{ item.catatan || '-' }}
+                  </td>
+                  <td class="py-3 px-4 text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        :aria-expanded="idBarisTerbuka === item.id_modal ? 'true' : 'false'"
+                        :aria-controls="`${idPrefix}-detail-${idx}`"
+                        @click="toggleDetailBaris(item.id_modal)"
+                        class="px-2 py-1 rounded-control border border-border bg-surface hover:bg-surface-subtle text-[11px] font-medium text-text-muted hover:text-text transition-colors cursor-pointer"
+                      >
+                        {{ idBarisTerbuka === item.id_modal ? 'Tutup' : 'Detail' }}
+                      </button>
+                      <button
+                        type="button"
+                        :aria-label="`Edit mutasi ${item.nama_broker} tanggal ${formatTanggalTampilan(item.tanggal)}`"
+                        @click="mulaiEditMutasi(item)"
+                        class="px-2.5 py-1 rounded-control border border-accent/30 bg-accent-soft hover:border-accent text-[11px] font-semibold text-accent transition-colors cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+
+                <tr
+                  v-if="idBarisTerbuka === item.id_modal"
+                  :id="`${idPrefix}-detail-${idx}`"
+                  class="bg-row-zebra/70"
+                >
+                  <td colspan="9" class="px-4 py-3 text-xs border-t border-border/60">
+                    <dl class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2.5">
+                      <div class="space-y-0.5">
+                        <dt class="text-[11px] font-medium text-text-muted">ID Mutasi</dt>
+                        <dd class="font-mono text-text break-all">{{ item.id_modal }}</dd>
+                      </div>
+                      <div class="space-y-0.5">
+                        <dt class="text-[11px] font-medium text-text-muted">Mata Uang &amp; Instrumen</dt>
+                        <dd class="text-text">{{ item.instrumen }} ({{ item.mata_uang }})</dd>
+                      </div>
+                      <div class="space-y-0.5 sm:col-span-2">
+                        <dt class="text-[11px] font-medium text-text-muted">Catatan Lengkap</dt>
+                        <dd class="text-text whitespace-pre-wrap break-words">
+                          {{ item.catatan || 'Tidak ada catatan.' }}
+                        </dd>
+                      </div>
+                      <div
+                        v-if="isAdminSaldoAwalTersisa(item)"
+                        class="sm:col-span-2 lg:col-span-4 text-warning"
+                      >
+                        Baris Saldo Awal ini memiliki biaya admin lama sebesar
+                        {{ formatMataUang(item.biaya_admin, item.mata_uang) }} yang diabaikan dalam perhitungan saldo terealisasi.
+                      </div>
+                    </dl>
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
-
-          <div
-            v-if="daftarModalTerfilter.length === 0"
-            class="p-8 text-center text-xs text-[#94A3B8] font-mono"
-          >
-            BELUM ADA MUTASI MODAL TERCATAT
-          </div>
         </div>
-      </div>
+
+        <div
+          v-else
+          class="p-8 text-center text-xs text-text-muted"
+        >
+          Belum ada mutasi modal tercatat.
+        </div>
+      </section>
     </template>
-  </div>
+  </main>
 </template>

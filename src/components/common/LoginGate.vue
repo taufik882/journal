@@ -40,86 +40,136 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div class="min-h-screen flex items-center justify-center bg-[#0B1120] p-4 text-[#F8FAFC]">
-    <div class="w-full max-w-md bg-[#172033] border border-[#1E293B] rounded-xl shadow-lg overflow-hidden">
-      <div class="h-1 bg-[#06B6D4]"></div>
+  <div class="min-h-screen flex items-center justify-center bg-canvas px-4 py-10 text-text">
+    <div class="w-full max-w-md ledger-panel overflow-hidden">
+      <div class="h-0.5 bg-accent" aria-hidden="true"></div>
 
-      <form @submit.prevent="handleSubmit" class="p-8 space-y-6">
-        <div class="space-y-2 text-center">
-          <div class="inline-flex items-center justify-center w-12 h-12 rounded-lg bg-[#6366F1]/10 border border-[#6366F1]/20 text-[#6366F1] mb-2">
-            <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+      <form @submit.prevent="handleSubmit">
+        <div class="px-7 pt-7 pb-5 border-b border-border flex items-start gap-3.5">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 32 32"
+            class="w-9 h-9 shrink-0 mt-0.5"
+            aria-hidden="true"
+          >
+            <rect x="1" y="1" width="30" height="30" rx="4" fill="#FCFBF8" stroke="#D4CEC2" stroke-width="1.5" />
+            <line x1="9" y1="6.5" x2="9" y2="25.5" stroke="#1B4366" stroke-width="2" stroke-linecap="square" />
+            <line x1="13" y1="10.5" x2="24" y2="10.5" stroke="#1B4366" stroke-width="2" stroke-linecap="square" />
+            <line x1="13" y1="16" x2="21" y2="16" stroke="#1B4366" stroke-width="2" stroke-linecap="square" />
+            <line x1="13" y1="21.5" x2="24" y2="21.5" stroke="#146C43" stroke-width="2" stroke-linecap="square" />
+          </svg>
+
+          <div class="space-y-1 min-w-0">
+            <h1 class="text-[1.375rem] font-semibold leading-[1.3] tracking-[-0.01em] text-text">
+              Jurnal Trading
+            </h1>
+            <p class="text-[0.8125rem] leading-snug text-text-muted">
+              Masuk dengan kata sandi untuk membuka catatan dan ringkasan trading.
+            </p>
+          </div>
+        </div>
+
+        <div class="px-7 py-6 space-y-5">
+          <div
+            v-if="pesanSesiKadaluarsa"
+            role="status"
+            class="ledger-banner ledger-banner-warning flex items-start gap-2.5"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="w-4 h-4 shrink-0 mt-0.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 9v4" />
+              <path d="M12 17h.01" />
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
             </svg>
-          </div>
-          <h1 class="text-2xl font-bold tracking-tight text-[#F8FAFC]">
-            Terminal Trading
-          </h1>
-          <p class="text-xs text-[#94A3B8]">
-            Autentikasi kredensial untuk mengakses jurnal dan analitik portofolio
-          </p>
-        </div>
-
-        <div
-          v-if="pesanSesiKadaluarsa"
-          role="status"
-          class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-lg text-xs text-[#F59E0B] flex items-start gap-2"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
-          </svg>
-          <span>{{ pesanSesiKadaluarsa }}</span>
-        </div>
-
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between">
-            <label for="password" class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Kunci Akses (Password)
-            </label>
-            <span class="text-[10px] font-mono text-[#06B6D4] flex items-center gap-1">
-              <span class="w-1.5 h-1.5 rounded-full bg-[#06B6D4]"></span>
-              SESI HTTPS
-            </span>
+            <span>{{ pesanSesiKadaluarsa }}</span>
           </div>
 
-          <input
-            id="password"
-            v-model="password"
-            type="password"
-            autocomplete="current-password"
-            required
-            autofocus
-            placeholder="Masukkan kunci akses Anda"
-            @input="handleInputPassword"
-            class="w-full bg-[#0B1120] border border-[#1E293B] rounded-lg px-4 py-2.5 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/30 font-mono focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-          />
-        </div>
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <label for="password" class="ledger-label">
+                Kata Sandi
+              </label>
+              <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-badge bg-accent-soft text-info text-[11px] font-mono font-semibold tracking-wide shrink-0">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  class="w-3 h-3"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="4" y="11" width="16" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </svg>
+                SESI HTTPS
+              </span>
+            </div>
 
-        <div
-          v-if="!authStore.sesiKadaluarsa && authStore.error"
-          role="alert"
-          class="p-3 bg-[#EF4444]/10 border border-[#EF4444]/20 rounded-lg text-xs text-[#EF4444] flex items-center gap-2"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <span>{{ authStore.error }}</span>
-        </div>
+            <input
+              id="password"
+              v-model="password"
+              type="password"
+              autocomplete="current-password"
+              required
+              autofocus
+              placeholder="Masukkan kata sandi"
+              @input="handleInputPassword"
+              class="ledger-input font-mono min-h-[2.625rem] px-3"
+            />
+          </div>
 
-        <button
-          type="submit"
-          :disabled="authStore.isLoading"
-          class="w-full bg-[#6366F1] hover:bg-[#6366F1]/90 text-white font-semibold rounded-lg py-2.5 text-sm transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <span
-            v-if="authStore.isLoading"
-            class="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"
-          ></span>
-          <span>{{ authStore.isLoading ? 'Memverifikasi Akses...' : 'Buka Terminal' }}</span>
-        </button>
+          <div
+            v-if="!authStore.sesiKadaluarsa && authStore.error"
+            role="alert"
+            class="ledger-banner ledger-banner-error flex items-start gap-2.5"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="w-4 h-4 shrink-0 mt-0.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <span>{{ authStore.error }}</span>
+          </div>
+
+          <button
+            type="submit"
+            :disabled="authStore.isLoading"
+            class="ledger-btn ledger-btn-primary w-full min-h-[2.625rem]"
+          >
+            <span
+              v-if="authStore.isLoading"
+              class="animate-spin h-4 w-4 border-2 border-surface border-t-transparent rounded-full"
+              aria-hidden="true"
+            ></span>
+            <span>{{ authStore.isLoading ? 'Memverifikasi...' : 'Masuk ke Jurnal' }}</span>
+          </button>
+        </div>
       </form>
 
-      <div class="px-8 py-3 bg-[#0B1120]/50 border-t border-[#1E293B] text-center">
-        <p class="text-[10px] text-[#94A3B8]/60 font-mono">
+      <div class="px-7 py-3 bg-surface-subtle border-t border-border text-center">
+        <p class="ledger-label font-mono">
           JURNAL TRADING PRIBADI
         </p>
       </div>

@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Decimal from 'decimal.js'
 import * as apiService from '@/services/apiService'
 import { useAuthStore } from '@/stores/authStore'
 import { normalisasiNamaBroker, useConfigFeeStore } from '@/stores/configFeeStore'
 import { useSahamStore } from '@/stores/sahamStore'
 import { ambilTanggalHariIniLokal, isTanggalValid } from '@/utils/dateHelper'
-import { formatMataUang, keDecimal } from '@/utils/decimalHelper'
+import { DECIMAL_PLACES, formatMataUang, keDecimal } from '@/utils/decimalHelper'
 import {
   ambilFraksiBEI,
   hitungTransaksiSaham,
@@ -42,6 +43,9 @@ const feeEntryOverrideDariLama = ref(false)
 const feeExitOverrideDariLama = ref(false)
 const acuanEditLama = ref({ lot: '', harga_entry: '', harga_exit: '' })
 
+// State visual lokal untuk melipat kolom override fee
+const overrideTerbuka = ref(false)
+
 const pernahSubmit = ref(false)
 const touched = ref(buatTouchedKosong())
 const sedangResetPascaSimpan = ref(false)
@@ -65,6 +69,103 @@ function normalisasiQueryParam(nilai) {
     return String(nilai[0] ?? '').trim()
   }
   return String(nilai ?? '').trim()
+}
+
+/**
+ * Memformat angka input mentah ke format lokal Indonesia (titik ribuan,
+ * koma desimal) untuk baris pratinjau tanpa mengubah nilai v-model.
+ * Opsi bulatkan diaktifkan khusus bagi kolom override yang dibulatkan sistem.
+ */
+function formatPratinjauInputId(nilai, maxDesimal = 0, satuan = 'IDR', opsi = {}) {
+  if (isKosong(nilai)) {
+    return ''
+  }
+
+  let dec
+  try {
+    dec = keDecimal(nilai, 'Angka')
+  } catch {
+    return ''
+  }
+
+  const bulatkan = opsi.bulatkan === true
+  const target = bulatkan
+    ? dec.toDecimalPlaces(maxDesimal, Decimal.ROUND_HALF_UP)
+    : dec
+  const dibulatkan = bulatkan && dec.decimalPlaces() > maxDesimal
+  const desimalTampil = bulatkan
+    ? Math.min(maxDesimal, Math.max(0, target.decimalPlaces()))
+    : target.decimalPlaces()
+
+  const bagianTeks = target.abs().toFixed(desimalTampil)
+  const [bagianBulat, bagianPecahan = ''] = bagianTeks.split('.')
+  const bulatFormat = bagianBulat.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+
+  const tanda = target.isNegative() && !target.isZero() ? '-' : ''
+  const angkaFormat = bagianPecahan.length > 0 ? `${bulatFormat},${bagianPecahan}` : bulatFormat
+  const teksSatuan = satuan ? ` ${satuan}` : ''
+  const catatanBulat = dibulatkan ? ` (dibulatkan ${maxDesimal} desimal)` : ''
+
+  return `${tanda}${angkaFormat}${teksSatuan}${catatanBulat}`
+}
+
+function formatPratinjauLot(nilai) {
+  const dasar = formatPratinjauInputId(nilai, 0, 'lot', { bulatkan: false })
+  if (!dasar) {
+    return ''
+  }
+  try {
+    const lotDec = keDecimal(nilai, 'Lot')
+    if (lotDec.gt(0) && lotDec.isInteger()) {
+      const lembar = lotDec.times(100).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+      return `${dasar} (${lembar} lembar)`
+    }
+  } catch {
+    return dasar
+  }
+  return dasar
+}
+
+function formatMataUangBertanda(nilai, mataUang = 'IDR') {
+  const teks = formatMataUang(nilai, mataUang)
+  if (isKosong(nilai) || teks === '-') {
+    return teks
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nilai')
+    if (dec.gt(0) && !teks.startsWith('+')) {
+      return `+${teks}`
+    }
+  } catch {
+    return teks
+  }
+  return teks
+}
+
+function formatPersenBertanda(nilai) {
+  if (isKosong(nilai)) {
+    return ''
+  }
+  try {
+    const dec = keDecimal(nilai, 'Persen')
+    const prefiks = dec.gt(0) ? '+' : ''
+    return `${prefiks}${dec.toFixed(2)}%`
+  } catch {
+    return ''
+  }
+}
+
+function kelasWarnaNominal(nilai) {
+  if (isKosong(nilai)) {
+    return 'text-text-muted'
+  }
+  try {
+    const dec = keDecimal(nilai, 'Nilai')
+    if (dec.isZero()) return 'text-text'
+    return dec.gt(0) ? 'text-profit' : 'text-loss'
+  } catch {
+    return 'text-text-muted'
+  }
 }
 
 function buatFormKosong() {
@@ -221,6 +322,7 @@ function resetStateKeBaru() {
   brokerManualDipilihUser.value = false
   feeEntryOverrideDariLama.value = false
   feeExitOverrideDariLama.value = false
+  overrideTerbuka.value = false
   acuanEditLama.value = { lot: '', harga_entry: '', harga_exit: '' }
   pernahSubmit.value = false
   touched.value = buatTouchedKosong()
@@ -264,6 +366,10 @@ function terapkanTransaksiKeForm(tx, aksiQuery) {
 
   feeEntryOverrideDariLama.value = !isKosong(tx.fee_entry)
   feeExitOverrideDariLama.value = tx.status === 'Closed' && !isKosong(tx.fee_exit)
+  // Otomatis membuka panel lanjutan saat transaksi lama menyimpan nilai fee
+  overrideTerbuka.value =
+    feeEntryOverrideDariLama.value || feeExitOverrideDariLama.value
+
   acuanEditLama.value = {
     lot: lotStr,
     harga_entry: entryStr,
@@ -589,23 +695,42 @@ const formValid = computed(() =>
   Object.values(errorPerField.value).every((pesan) => pesan.length === 0)
 )
 
+const jumlahOverrideAktif = computed(() => {
+  let hitung = 0
+  if (!isKosong(form.value.fee_entry_override)) hitung += 1
+  if (isStatusClosed.value && !isKosong(form.value.fee_exit_override)) hitung += 1
+  return hitung
+})
+
+const adaPeringatanOverride = computed(() =>
+  Boolean(peringatanOverrideEntry.value || peringatanOverrideExit.value)
+)
+
+const adaErrorOverride = computed(() =>
+  Boolean(
+    errorPerField.value.fee_entry_override ||
+    errorPerField.value.fee_exit_override
+  )
+)
+
 function harusTampilError(namaField) {
   return Boolean(
     (touched.value[namaField] || pernahSubmit.value) && errorPerField.value[namaField]
   )
 }
 
-function kelasInput(namaField, aksenDefault = 'indigo') {
-  if (harusTampilError(namaField)) {
-    return 'border-[#EF4444]/60 focus:border-[#EF4444] focus:ring-[#EF4444]'
+function kelasInput(namaField) {
+  return harusTampilError(namaField) ? 'border-loss bg-loss-soft/30' : ''
+}
+
+function kelasBadgeUnit(nonaktif = false, namaField = '') {
+  if (nonaktif) {
+    return 'bg-surface-subtle border-border text-text-muted'
   }
-  if (aksenDefault === 'red') {
-    return 'border-[#1E293B] focus:border-[#EF4444] focus:ring-[#EF4444]'
+  if (namaField && harusTampilError(namaField)) {
+    return 'bg-loss-soft/50 border-loss text-loss'
   }
-  if (aksenDefault === 'green') {
-    return 'border-[#1E293B] focus:border-[#22C55E] focus:ring-[#22C55E]'
-  }
-  return 'border-[#1E293B] focus:border-[#6366F1] focus:ring-[#6366F1]'
+  return 'bg-surface-subtle border-border-strong text-text-muted'
 }
 
 const previewKalkulasi = computed(() => {
@@ -661,19 +786,19 @@ const jumlahLembarTampilan = computed(() => {
 })
 
 const labelSumberTarif = computed(() => {
-  if (sumberTarif.value === 'snapshot') return 'Snapshot Tersimpan'
-  if (sumberTarif.value === 'config') return 'Konfigurasi Aktif'
+  if (sumberTarif.value === 'snapshot') return 'Snapshot tersimpan'
+  if (sumberTarif.value === 'config') return 'Konfigurasi aktif'
   return 'Manual / Rp0'
 })
 
 const kelasBadgeSumberTarif = computed(() => {
   if (sumberTarif.value === 'snapshot') {
-    return 'bg-[#F59E0B]/10 text-[#F59E0B] border-[#F59E0B]/30'
+    return 'bg-warning-soft text-warning border-warning/30'
   }
   if (sumberTarif.value === 'config') {
-    return 'bg-[#22C55E]/10 text-[#22C55E] border-[#22C55E]/30'
+    return 'bg-profit-soft text-profit border-profit/30'
   }
-  return 'bg-[#1E293B] text-[#94A3B8] border-[#1E293B]'
+  return 'bg-surface-subtle text-text-muted border-border'
 })
 
 async function batalEdit() {
@@ -692,6 +817,9 @@ async function handleSubmit() {
   bersihkanTimerSukses()
 
   if (!formValid.value) {
+    if (adaErrorOverride.value) {
+      overrideTerbuka.value = true
+    }
     return
   }
 
@@ -748,736 +876,911 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div class="max-w-4xl mx-auto p-4 sm:p-6 space-y-5 text-[#F8FAFC]">
-    <!-- Error Pemuatan Awal (L6) -->
+  <main class="max-w-[1360px] mx-auto px-4 lg:px-6 py-6 space-y-6 text-text">
+    <!-- Header halaman -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-border pb-4">
+      <div class="space-y-1 min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-[1.375rem] font-semibold leading-[1.3] tracking-[-0.01em] text-text">
+            {{ isModeEdit ? 'Edit / Tutup Transaksi Saham' : 'Input Transaksi Saham BEI' }}
+          </h1>
+          <span
+            v-if="isModeEdit"
+            class="px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded-badge bg-warning-soft text-warning border border-warning/30"
+          >
+            Mode Edit
+          </span>
+        </div>
+        <p class="text-[0.8125rem] text-text-muted">
+          Posisi reguler khusus Long (1 lot = 100 lembar), fraksi resmi BEI, dan pembulatan Rupiah penuh.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <span class="px-2 py-1 text-[11px] font-mono font-semibold rounded-badge bg-surface-subtle text-text-muted border border-border">
+          IDR / Long only
+        </span>
+        <button
+          v-if="isModeEdit"
+          type="button"
+          @click="batalEdit"
+          class="ledger-btn ledger-btn-secondary"
+        >
+          Batal Edit
+        </button>
+      </div>
+    </div>
+
+    <!-- Error pemuatan awal -->
     <div
       v-if="errorMuatBatch"
-      class="p-4 bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="alert"
+      class="ledger-banner ledger-banner-error flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#EF4444]">Gagal memuat data saham</p>
-        <p class="text-xs text-[#EF4444]/85">{{ errorMuatBatch }}</p>
+      <div class="space-y-0.5 min-w-0">
+        <p class="font-semibold">Gagal memuat data saham</p>
+        <p>{{ errorMuatBatch }}</p>
       </div>
       <button
         type="button"
         :disabled="sedangMemuatBatch"
         @click="muatDataBatch"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#EF4444]/20 hover:bg-[#EF4444]/30 text-[#F8FAFC] border border-[#EF4444]/30 transition shrink-0"
+        class="ledger-btn ledger-btn-secondary shrink-0"
       >
         Coba Lagi
       </button>
     </div>
 
-    <!-- Peringatan Sinkronisasi Pasca-Simpan (L14) -->
+    <!-- Peringatan sinkronisasi pasca-simpan (sukses parsial) -->
     <div
       v-if="pesanPeringatanReload"
-      class="p-4 bg-[#F59E0B]/10 border border-[#F59E0B]/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      role="status"
+      class="ledger-banner ledger-banner-warning flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <div class="space-y-0.5">
-        <p class="text-xs font-semibold text-[#F59E0B]">Perlu Muat Ulang Data</p>
-        <p class="text-xs text-[#F59E0B]/90">{{ pesanPeringatanReload }}</p>
+      <div class="space-y-0.5 min-w-0">
+        <p class="font-semibold">Data tersimpan, perlu muat ulang</p>
+        <p>{{ pesanPeringatanReload }}</p>
       </div>
-      <button
-        type="button"
-        :disabled="sedangMemuatBatch"
-        @click="muatDataBatch"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F59E0B]/20 hover:bg-[#F59E0B]/30 text-[#F8FAFC] border border-[#F59E0B]/30 transition shrink-0"
-      >
-        Muat Ulang Data
-      </button>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <RouterLink :to="{ path: '/saham/dashboard' }" class="ledger-btn ledger-btn-ghost">
+          Lihat Dashboard
+        </RouterLink>
+        <button
+          type="button"
+          :disabled="sedangMemuatBatch"
+          @click="muatDataBatch"
+          class="ledger-btn ledger-btn-secondary"
+        >
+          Muat Ulang Data
+        </button>
+      </div>
     </div>
 
-    <!-- Skeleton saat memuat ID Edit dari URL -->
+    <!-- Kerangka muat awal statis tanpa animasi pulse -->
     <div
       v-if="sedangMemuatBatch && !berhasilMuatAwal"
-      class="p-6 bg-[#172033] border border-[#1E293B] rounded-xl animate-pulse space-y-4"
+      role="status"
+      aria-label="Memuat form transaksi Saham"
+      class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px] gap-6"
     >
-      <div class="h-7 w-56 bg-[#0B1120] rounded"></div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
-        <div class="h-10 bg-[#0B1120] rounded-lg"></div>
+      <div class="ledger-panel p-5 space-y-5">
+        <div class="h-4 w-48 rounded-badge bg-surface-subtle"></div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div v-for="n in 4" :key="`sk-t-${n}`" class="h-9 rounded-control bg-surface-subtle"></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div v-for="n in 3" :key="`sk-f-${n}`" class="h-9 rounded-control bg-row-zebra"></div>
+        </div>
       </div>
-      <div class="h-28 bg-[#0B1120] rounded-lg"></div>
+      <div class="ledger-panel p-5 space-y-3">
+        <div class="h-3 w-36 rounded-badge bg-surface-subtle"></div>
+        <div class="h-7 w-44 rounded-badge bg-surface-subtle"></div>
+        <div v-for="n in 4" :key="`sk-s-${n}`" class="h-6 rounded-badge bg-row-zebra"></div>
+      </div>
     </div>
 
-    <!-- Error ID Edit Tidak Ditemukan -->
+    <!-- Error ID edit tidak ditemukan -->
     <div
       v-else-if="errorTransaksiTidakDitemukan"
-      class="p-6 bg-[#172033] border border-[#EF4444]/30 rounded-xl space-y-4 text-center"
+      role="alert"
+      class="ledger-panel p-6 space-y-4 max-w-xl"
     >
-      <p class="text-sm font-semibold text-[#EF4444]">{{ errorTransaksiTidakDitemukan }}</p>
-      <button
-        type="button"
-        @click="batalEdit"
-        class="px-4 py-2 rounded-lg text-xs font-semibold bg-[#6366F1] hover:bg-[#6366F1]/90 text-white transition"
-      >
+      <div class="ledger-banner ledger-banner-error">
+        {{ errorTransaksiTidakDitemukan }}
+      </div>
+      <button type="button" @click="batalEdit" class="ledger-btn ledger-btn-primary">
         Kembali ke Input Transaksi Baru
       </button>
     </div>
 
+    <!-- Form utama: 2 kolom di desktop (input di kiri, ringkasan kalkulasi sticky di kanan) -->
     <form
       v-else
       novalidate
       @submit.prevent="handleSubmit"
-      class="p-5 sm:p-6 bg-[#172033] border border-[#1E293B] rounded-xl shadow-2xl space-y-6"
+      class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px] gap-6 items-start"
     >
-      <!-- Header Komponen -->
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#1E293B] pb-4">
-        <div>
-          <h2 class="text-xl font-bold tracking-tight text-[#F8FAFC]">
-            {{ isModeEdit ? 'Edit / Tutup Transaksi Saham' : 'Input Transaksi Saham BEI' }}
+      <!-- Kolom kiri: seluruh seksi input dalam satu panel bergaris tipis -->
+      <div class="ledger-panel divide-y divide-border">
+        <!-- Peringatan konfigurasi fee bila ada -->
+        <div v-if="configFeeStore.peringatanConfig.length > 0" class="p-5">
+          <div role="status" class="ledger-banner ledger-banner-warning space-y-1">
+            <p class="font-semibold">Catatan Konfigurasi Fee</p>
+            <ul class="list-disc list-inside space-y-0.5 text-xs">
+              <li v-for="(pesan, idx) in configFeeStore.peringatanConfig" :key="idx">{{ pesan }}</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Seksi 1: Informasi Eksekusi & Status -->
+        <section class="p-5 space-y-4" aria-labelledby="saham-seksi-eksekusi">
+          <h2 id="saham-seksi-eksekusi" class="text-[0.9375rem] font-semibold text-text">
+            Informasi Eksekusi
           </h2>
-          <p class="text-xs text-[#94A3B8] mt-0.5">
-            Posisi reguler khusus Long (1 lot = 100 lembar), fraksi resmi BEI, dan pembulatan Rupiah penuh
-          </p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="px-2.5 py-1 text-[11px] font-mono font-semibold rounded bg-[#22C55E]/10 text-[#22C55E] border border-[#22C55E]/20">
-            LONG ONLY
-          </span>
-          <span
-            v-if="isModeEdit"
-            class="px-2.5 py-1 text-[11px] font-mono font-semibold rounded bg-[#F59E0B]/10 text-[#F59E0B] border border-[#F59E0B]/30"
-          >
-            MODE EDIT
-          </span>
-          <button
-            v-if="isModeEdit"
-            type="button"
-            @click="batalEdit"
-            class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
-          >
-            Batal Edit
-          </button>
-        </div>
-      </div>
 
-      <!-- Peringatan Konfigurasi Fee bila ada baris rusak/duplikat -->
-      <div
-        v-if="configFeeStore.peringatanConfig.length > 0"
-        class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-lg text-[11px] text-[#F59E0B]/90 space-y-0.5"
-      >
-        <p class="font-semibold text-[#F59E0B]">Catatan Konfigurasi Fee:</p>
-        <ul class="list-disc list-inside space-y-0.5">
-          <li v-for="(pesan, idx) in configFeeStore.peringatanConfig" :key="idx">{{ pesan }}</li>
-        </ul>
-      </div>
-
-      <!-- Seksi 1: Informasi Eksekusi & Status -->
-      <div class="space-y-3">
-        <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-          Informasi Eksekusi
-        </h3>
-        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-          <div>
-            <FieldLabel
-              label="Tanggal"
-              for-id="saham-tanggal"
-              keterangan="Tanggal saat posisi dibuka dalam format YYYY-MM-DD (zona waktu WIB)."
-            />
-            <input
-              id="saham-tanggal"
-              v-model="form.tanggal"
-              type="date"
-              @blur="touched.tanggal = true"
-              :class="kelasInput('tanggal')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] font-mono focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('tanggal')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.tanggal }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Ticker"
-              for-id="saham-ticker"
-              keterangan="Kode saham resmi di Bursa Efek Indonesia, contoh BBCA, TLKM, atau GOTO."
-            />
-            <input
-              id="saham-ticker"
-              v-model="form.ticker"
-              type="text"
-              placeholder="BBCA"
-              @blur="touched.ticker = true"
-              :class="kelasInput('ticker')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono uppercase font-bold tracking-wide focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('ticker')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.ticker }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Broker / Sekuritas"
-              for-id="saham-broker"
-              keterangan="Daftar broker diambil dari Konfigurasi_Fee aktif dan riwayat transaksi sebelumnya. Pilih input manual jika belum terdaftar."
-            />
-            <select
-              v-if="tampilkanDropdownBroker"
-              id="saham-broker"
-              :value="nilaiSelectBroker"
-              @change="handlePilihBroker"
-              @blur="touched.broker = true"
-              :class="kelasInput('broker')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] focus:outline-none focus:ring-1 transition"
-            >
-              <option value="">Pilih sekuritas...</option>
-              <option v-for="nama in opsiBrokerTersedia" :key="nama" :value="nama">
-                {{ nama }}
-              </option>
-              <option :value="OPSI_BROKER_MANUAL">+ Broker lainnya (input manual)</option>
-            </select>
-            <div v-else class="mt-1 space-y-1">
-              <input
-                id="saham-broker"
-                v-model="form.broker"
-                type="text"
-                placeholder="Contoh: BRI Sekuritas"
-                @input="handleInputBrokerManual"
-                @blur="touched.broker = true"
-                :class="kelasInput('broker')"
-                class="w-full bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:ring-1 transition"
+          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div>
+              <FieldLabel
+                label="Tanggal"
+                for-id="saham-tanggal"
+                keterangan="Tanggal saat posisi dibuka dalam format YYYY-MM-DD (zona waktu WIB)."
               />
-              <button
-                v-if="opsiBrokerTersedia.length > 0"
-                type="button"
-                @click="kembaliKeDaftarBroker"
-                class="text-[11px] text-[#06B6D4] hover:underline"
-              >
-                Pilih dari daftar sekuritas
-              </button>
+              <input
+                id="saham-tanggal"
+                v-model="form.tanggal"
+                type="date"
+                :aria-invalid="harusTampilError('tanggal') ? 'true' : undefined"
+                @blur="touched.tanggal = true"
+                :class="['ledger-input ledger-num', kelasInput('tanggal')]"
+              />
+              <p v-if="harusTampilError('tanggal')" class="text-xs text-loss mt-1">
+                {{ errorPerField.tanggal }}
+              </p>
             </div>
-            <p v-if="harusTampilError('broker')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.broker }}
-            </p>
+
+            <div>
+              <FieldLabel
+                label="Ticker"
+                for-id="saham-ticker"
+                keterangan="Kode saham resmi di Bursa Efek Indonesia, contoh BBCA, TLKM, atau GOTO."
+              />
+              <input
+                id="saham-ticker"
+                v-model="form.ticker"
+                type="text"
+                placeholder="BBCA"
+                :aria-invalid="harusTampilError('ticker') ? 'true' : undefined"
+                @blur="touched.ticker = true"
+                :class="['ledger-input font-mono uppercase font-semibold tracking-wide', kelasInput('ticker')]"
+              />
+              <p v-if="harusTampilError('ticker')" class="text-xs text-loss mt-1">
+                {{ errorPerField.ticker }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Broker / Sekuritas"
+                for-id="saham-broker"
+                keterangan="Daftar broker diambil dari Konfigurasi_Fee aktif dan riwayat transaksi sebelumnya. Pilih input manual jika belum terdaftar."
+              />
+              <select
+                v-if="tampilkanDropdownBroker"
+                id="saham-broker"
+                :value="nilaiSelectBroker"
+                :aria-invalid="harusTampilError('broker') ? 'true' : undefined"
+                @change="handlePilihBroker"
+                @blur="touched.broker = true"
+                :class="['ledger-input', kelasInput('broker')]"
+              >
+                <option value="">Pilih sekuritas...</option>
+                <option v-for="nama in opsiBrokerTersedia" :key="nama" :value="nama">
+                  {{ nama }}
+                </option>
+                <option :value="OPSI_BROKER_MANUAL">+ Broker lainnya (input manual)</option>
+              </select>
+              <div v-else class="space-y-1">
+                <input
+                  id="saham-broker"
+                  v-model="form.broker"
+                  type="text"
+                  placeholder="Contoh: BRI Sekuritas"
+                  :aria-invalid="harusTampilError('broker') ? 'true' : undefined"
+                  @input="handleInputBrokerManual"
+                  @blur="touched.broker = true"
+                  :class="['ledger-input', kelasInput('broker')]"
+                />
+                <button
+                  v-if="opsiBrokerTersedia.length > 0"
+                  type="button"
+                  @click="kembaliKeDaftarBroker"
+                  class="text-xs font-medium text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                >
+                  Pilih dari daftar sekuritas
+                </button>
+              </div>
+              <p v-if="harusTampilError('broker')" class="text-xs text-loss mt-1">
+                {{ errorPerField.broker }}
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Status Posisi"
+                keterangan="Pilih Open bila saham masih disimpan (harga exit belum diisi). Pilih Closed bila sudah terjual."
+              />
+              <div
+                role="group"
+                aria-label="Pilih status posisi"
+                class="grid grid-cols-2 rounded-control border border-border-strong/60 bg-surface overflow-hidden divide-x divide-border"
+              >
+                <button
+                  type="button"
+                  :aria-pressed="form.status === 'Open' ? 'true' : 'false'"
+                  @click="gantiStatusTransaksi('Open')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="form.status === 'Open' ? 'bg-accent-soft text-info font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  :aria-pressed="form.status === 'Closed' ? 'true' : 'false'"
+                  @click="gantiStatusTransaksi('Closed')"
+                  class="min-h-[2.25rem] text-xs transition-colors duration-150 cursor-pointer"
+                  :class="form.status === 'Closed' ? 'bg-accent text-surface font-semibold' : 'text-text-muted hover:text-text hover:bg-surface-subtle font-medium'"
+                >
+                  Closed
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div>
-            <FieldLabel
-              label="Status Posisi"
-              keterangan="Pilih Open bila saham masih disimpan (harga exit belum diisi). Pilih Closed bila sudah terjual."
+          <!-- Toggle Papan Pemantauan Khusus (FCA) -->
+          <label class="flex items-start gap-2.5 p-3 rounded-control bg-row-zebra/60 border border-border cursor-pointer hover:border-border-strong transition-colors">
+            <input
+              v-model="form.papan_pemantauan_khusus"
+              type="checkbox"
+              class="mt-0.5 h-4 w-4 rounded-badge border-border-strong accent-accent shrink-0"
             />
-            <div class="mt-1 grid grid-cols-2 gap-1.5 bg-[#0B1120] p-1 rounded-lg border border-[#1E293B]">
-              <button
-                type="button"
-                @click="gantiStatusTransaksi('Open')"
-                class="py-1.5 rounded text-xs font-semibold transition"
-                :class="
-                  form.status === 'Open'
-                    ? 'bg-[#06B6D4]/20 text-[#06B6D4] border border-[#06B6D4]/30'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Open
-              </button>
-              <button
-                type="button"
-                @click="gantiStatusTransaksi('Closed')"
-                class="py-1.5 rounded text-xs font-semibold transition"
-                :class="
-                  form.status === 'Closed'
-                    ? 'bg-[#6366F1] text-white border border-[#6366F1]'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] border border-transparent'
-                "
-              >
-                Closed
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Toggle Papan Pemantauan Khusus (FCA) -->
-        <label class="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B1120] border border-[#1E293B] cursor-pointer hover:border-[#6366F1]/40 transition">
-          <input
-            v-model="form.papan_pemantauan_khusus"
-            type="checkbox"
-            class="mt-0.5 h-4 w-4 rounded border-[#1E293B] accent-[#6366F1]"
-          />
-          <span class="text-xs leading-relaxed">
-            <span class="font-semibold text-[#F8FAFC]">Papan Pemantauan Khusus (FCA)</span>
-            <span class="block text-[#94A3B8] mt-0.5">
-              Aktifkan untuk saham FCA dengan harga di atas Rp199 agar validasi fraksi harga menggunakan kelipatan Rp1.
+            <span class="text-xs leading-relaxed">
+              <span class="font-semibold text-text">Papan Pemantauan Khusus (FCA)</span>
+              <span class="block text-text-muted mt-0.5">
+                Aktifkan untuk saham FCA dengan harga di atas Rp199 agar validasi fraksi harga menggunakan kelipatan Rp1.
+              </span>
             </span>
-          </span>
-        </label>
-      </div>
+          </label>
+        </section>
 
-      <!-- Seksi 2: Kuantitas & Harga Eksekusi -->
-      <div class="space-y-3">
-        <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-          Kuantitas & Harga Eksekusi (IDR)
-        </h3>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <FieldLabel
-              label="Jumlah Lot"
-              for-id="saham-lot"
-              keterangan="Satu lot setara 100 lembar saham sesuai aturan BEI. Harus bilangan bulat positif."
-            />
-            <input
-              id="saham-lot"
-              v-model="form.lot"
-              type="number"
-              step="any"
-              inputmode="numeric"
-              placeholder="10"
-              @blur="touched.lot = true"
-              :class="kelasInput('lot')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('lot')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.lot }}
-            </p>
-            <p v-else-if="jumlahLembarTampilan" class="text-[11px] text-[#94A3B8] mt-1 font-mono">
-              Setara {{ jumlahLembarTampilan }}
-            </p>
+        <!-- Seksi 2: Kuantitas & Harga Eksekusi -->
+        <section class="p-5 space-y-4" aria-labelledby="saham-seksi-harga">
+          <h2 id="saham-seksi-harga" class="text-[0.9375rem] font-semibold text-text">
+            Kuantitas &amp; Harga Eksekusi (IDR)
+          </h2>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <FieldLabel
+                label="Jumlah Lot"
+                for-id="saham-lot"
+                keterangan="Satu lot setara 100 lembar saham sesuai aturan BEI. Harus bilangan bulat positif."
+              />
+              <div class="flex">
+                <input
+                  id="saham-lot"
+                  v-model="form.lot"
+                  type="number"
+                  step="any"
+                  inputmode="numeric"
+                  placeholder="10"
+                  :aria-invalid="harusTampilError('lot') ? 'true' : undefined"
+                  @blur="touched.lot = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('lot')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'lot')"
+                >
+                  lot
+                </span>
+              </div>
+              <p v-if="harusTampilError('lot')" class="text-xs text-loss mt-1">
+                {{ errorPerField.lot }}
+              </p>
+              <p v-else-if="formatPratinjauLot(form.lot)" class="text-xs ledger-num text-text mt-1">
+                <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauLot(form.lot) }}
+              </p>
+              <p v-else class="text-xs text-text-muted mt-1">
+                1 lot = 100 lembar saham.
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Harga Entry"
+                for-id="saham-entry"
+                keterangan="Harga beli per lembar saham, wajib sesuai fraksi harga BEI (Rp1, Rp2, Rp5, Rp10, atau Rp25)."
+              />
+              <div class="flex">
+                <input
+                  id="saham-entry"
+                  v-model="form.harga_entry"
+                  type="number"
+                  step="any"
+                  inputmode="numeric"
+                  placeholder="9000"
+                  :aria-invalid="harusTampilError('harga_entry') ? 'true' : undefined"
+                  @blur="touched.harga_entry = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('harga_entry')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'harga_entry')"
+                >
+                  IDR
+                </span>
+              </div>
+              <p v-if="harusTampilError('harga_entry')" class="text-xs text-loss mt-1">
+                {{ errorPerField.harga_entry }}
+              </p>
+              <div v-else class="text-xs mt-1 space-y-0.5">
+                <p v-if="formatPratinjauInputId(form.harga_entry, DECIMAL_PLACES.saham, 'IDR')" class="ledger-num text-text">
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.harga_entry, DECIMAL_PLACES.saham, 'IDR') }}
+                </p>
+                <p class="text-text-muted">{{ labelFraksiHarga(form.harga_entry) }}</p>
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Harga Exit"
+                for-id="saham-exit"
+                keterangan="Harga jual per lembar saham. Wajib diisi sesuai fraksi BEI saat status transaksi Closed."
+              />
+              <div class="flex">
+                <input
+                  id="saham-exit"
+                  v-model="form.harga_exit"
+                  type="number"
+                  step="any"
+                  inputmode="numeric"
+                  :disabled="!isStatusClosed"
+                  :placeholder="isStatusClosed ? '9400' : 'Diisi saat ditutup'"
+                  :aria-invalid="harusTampilError('harga_exit') ? 'true' : undefined"
+                  @blur="touched.harga_exit = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('harga_exit')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(!isStatusClosed, 'harga_exit')"
+                >
+                  IDR
+                </span>
+              </div>
+              <p v-if="harusTampilError('harga_exit')" class="text-xs text-loss mt-1">
+                {{ errorPerField.harga_exit }}
+              </p>
+              <div v-else-if="isStatusClosed" class="text-xs mt-1 space-y-0.5">
+                <p v-if="formatPratinjauInputId(form.harga_exit, DECIMAL_PLACES.saham, 'IDR')" class="ledger-num text-text">
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.harga_exit, DECIMAL_PLACES.saham, 'IDR') }}
+                </p>
+                <p class="text-text-muted">{{ labelFraksiHarga(form.harga_exit) }}</p>
+              </div>
+              <p v-else class="text-xs text-text-muted mt-1">
+                Tidak diperlukan untuk posisi Open.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Seksi 3: Manajemen Risiko, Tarif Broker, dan Override Lipat -->
+        <section class="p-5 space-y-4" aria-labelledby="saham-seksi-risiko">
+          <h2 id="saham-seksi-risiko" class="text-[0.9375rem] font-semibold text-text">
+            Manajemen Risiko &amp; Biaya Sekuritas
+          </h2>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel
+                label="Stop Loss"
+                for-id="saham-sl"
+                keterangan="Batas harga keluar untuk membatasi rugi. Skenario trailing stop atau breakeven hanya memberi peringatan tanpa memblokir simpan."
+              />
+              <div class="flex">
+                <input
+                  id="saham-sl"
+                  v-model="form.stop_loss"
+                  type="number"
+                  step="any"
+                  inputmode="numeric"
+                  placeholder="8750"
+                  :aria-invalid="harusTampilError('stop_loss') ? 'true' : undefined"
+                  @blur="touched.stop_loss = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('stop_loss')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'stop_loss')"
+                >
+                  IDR
+                </span>
+              </div>
+              <p v-if="harusTampilError('stop_loss')" class="text-xs text-loss mt-1">
+                {{ errorPerField.stop_loss }}
+              </p>
+              <div v-else class="text-xs mt-1 space-y-0.5">
+                <p v-if="formatPratinjauInputId(form.stop_loss, DECIMAL_PLACES.saham, 'IDR')" class="ledger-num text-text">
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.stop_loss, DECIMAL_PLACES.saham, 'IDR') }}
+                </p>
+                <p class="text-text-muted">{{ labelFraksiHarga(form.stop_loss) }}</p>
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel
+                label="Take Profit"
+                for-id="saham-tp"
+                keterangan="Target harga keluar untuk merealisasikan keuntungan sesuai fraksi harga BEI."
+              />
+              <div class="flex">
+                <input
+                  id="saham-tp"
+                  v-model="form.take_profit"
+                  type="number"
+                  step="any"
+                  inputmode="numeric"
+                  placeholder="9500"
+                  :aria-invalid="harusTampilError('take_profit') ? 'true' : undefined"
+                  @blur="touched.take_profit = true"
+                  :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('take_profit')]"
+                />
+                <span
+                  class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                  :class="kelasBadgeUnit(false, 'take_profit')"
+                >
+                  IDR
+                </span>
+              </div>
+              <p v-if="harusTampilError('take_profit')" class="text-xs text-loss mt-1">
+                {{ errorPerField.take_profit }}
+              </p>
+              <div v-else class="text-xs mt-1 space-y-0.5">
+                <p v-if="formatPratinjauInputId(form.take_profit, DECIMAL_PLACES.saham, 'IDR')" class="ledger-num text-text">
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.take_profit, DECIMAL_PLACES.saham, 'IDR') }}
+                </p>
+                <p class="text-text-muted">{{ labelFraksiHarga(form.take_profit) }}</p>
+              </div>
+            </div>
           </div>
 
-          <div>
-            <FieldLabel
-              label="Harga Entry (IDR)"
-              for-id="saham-entry"
-              keterangan="Harga beli per lembar saham, wajib sesuai fraksi harga BEI (Rp1, Rp2, Rp5, Rp10, atau Rp25)."
-            />
-            <input
-              id="saham-entry"
-              v-model="form.harga_entry"
-              type="number"
-              step="any"
-              inputmode="numeric"
-              placeholder="9000"
-              @blur="touched.harga_entry = true"
-              :class="kelasInput('harga_entry')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('harga_entry')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.harga_entry }}
-            </p>
-            <p v-else class="text-[11px] text-[#94A3B8] mt-1 font-mono">
-              {{ labelFraksiHarga(form.harga_entry) }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Harga Exit (IDR)"
-              for-id="saham-exit"
-              keterangan="Harga jual per lembar saham. Wajib diisi sesuai fraksi BEI saat status transaksi Closed."
-            />
-            <input
-              id="saham-exit"
-              v-model="form.harga_exit"
-              type="number"
-              step="any"
-              inputmode="numeric"
-              :disabled="!isStatusClosed"
-              :placeholder="isStatusClosed ? '9400' : 'Diisi saat ditutup'"
-              @blur="touched.harga_exit = true"
-              :class="kelasInput('harga_exit')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <p v-if="harusTampilError('harga_exit')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.harga_exit }}
-            </p>
-            <p v-else class="text-[11px] text-[#94A3B8] mt-1 font-mono">
-              {{ isStatusClosed ? labelFraksiHarga(form.harga_exit) : 'Tidak diperlukan untuk posisi Open' }}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <!-- Seksi 3: Manajemen Risiko & Biaya Sekuritas -->
-      <div class="space-y-4">
-        <h3 class="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
-          Manajemen Risiko & Biaya Sekuritas
-        </h3>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <FieldLabel
-              label="Stop Loss (IDR)"
-              for-id="saham-sl"
-              keterangan="Batas harga keluar untuk membatasi rugi. Skenario trailing stop atau breakeven hanya memberi peringatan tanpa memblokir simpan."
-            />
-            <input
-              id="saham-sl"
-              v-model="form.stop_loss"
-              type="number"
-              step="any"
-              inputmode="numeric"
-              placeholder="8750"
-              @blur="touched.stop_loss = true"
-              :class="kelasInput('stop_loss', 'red')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#EF4444] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('stop_loss')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.stop_loss }}
-            </p>
-            <p v-else class="text-[11px] text-[#94A3B8] mt-1 font-mono">
-              {{ labelFraksiHarga(form.stop_loss) }}
-            </p>
-          </div>
-
-          <div>
-            <FieldLabel
-              label="Take Profit (IDR)"
-              for-id="saham-tp"
-              keterangan="Target harga keluar untuk merealisasikan keuntungan sesuai fraksi harga BEI."
-            />
-            <input
-              id="saham-tp"
-              v-model="form.take_profit"
-              type="number"
-              step="any"
-              inputmode="numeric"
-              placeholder="9500"
-              @blur="touched.take_profit = true"
-              :class="kelasInput('take_profit', 'green')"
-              class="w-full mt-1 bg-[#0B1120] border rounded-lg px-3 py-2 text-sm text-[#22C55E] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-            />
-            <p v-if="harusTampilError('take_profit')" class="text-[11px] text-[#EF4444] mt-1">
-              {{ errorPerField.take_profit }}
-            </p>
-            <p v-else class="text-[11px] text-[#94A3B8] mt-1 font-mono">
-              {{ labelFraksiHarga(form.take_profit) }}
-            </p>
-          </div>
-        </div>
-
-        <!-- Ringkasan Tarif Aktif & Override Manual -->
-        <div class="bg-[#0B1120] border border-[#1E293B] rounded-lg p-4 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-semibold text-[#F8FAFC]">Tarif Broker Diterapkan</span>
-              <span
-                class="px-2 py-0.5 text-[10px] font-mono rounded border"
-                :class="kelasBadgeSumberTarif"
+          <!-- Pita tarif broker yang diterapkan (datar tanpa kotak bersarang) -->
+          <div class="-mx-5 px-5 py-3.5 bg-row-zebra border-y border-border/80 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold text-text">Tarif Broker Diterapkan</span>
+                <span
+                  class="px-1.5 py-0.5 text-[11px] font-semibold rounded-badge border"
+                  :class="kelasBadgeSumberTarif"
+                >
+                  {{ labelSumberTarif }}
+                </span>
+              </div>
+              <button
+                v-if="sumberTarif === 'snapshot' && configAktifBrokerSaatIni"
+                type="button"
+                @click="terapkanTarifBrokerSaatIni"
+                class="text-xs font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
               >
-                {{ labelSumberTarif }}
+                Terapkan Tarif Broker Saat Ini
+              </button>
+            </div>
+
+            <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <dt class="ledger-label">Fee Beli</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">{{ tarifAktif.fee_entry_rate }}%</dd>
+              </div>
+              <div>
+                <dt class="ledger-label">Fee Jual</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">{{ tarifAktif.fee_exit_rate }}%</dd>
+              </div>
+              <div>
+                <dt class="ledger-label">Pajak Jual (PPh)</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">{{ tarifAktif.pajak_jual_persen }}%</dd>
+              </div>
+              <div>
+                <dt class="ledger-label">Komisi Minimum</dt>
+                <dd class="ledger-num font-medium text-text mt-0.5">
+                  {{ formatMataUang(tarifAktif.fee_min, 'IDR') }}
+                </dd>
+              </div>
+            </dl>
+
+            <p v-if="sumberTarif === 'snapshot'" class="text-xs text-warning">
+              Menggunakan snapshot tarif historis transaksi tersimpan. Komisi minimum tidak tersimpan di riwayat Sheet sehingga dianggap Rp0 apabila dihitung ulang.
+            </p>
+            <p v-else-if="sumberTarif === 'manual' && form.broker.trim()" class="text-xs text-text-muted">
+              Broker belum memiliki konfigurasi aktif di tab Konfigurasi_Fee. Tarif otomatis dianggap 0%; buka panel override di bawah bila diperlukan.
+            </p>
+          </div>
+
+          <!-- Tombol lipat untuk override fee -->
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                @click="overrideTerbuka = !overrideTerbuka"
+                :aria-expanded="overrideTerbuka ? 'true' : 'false'"
+                aria-controls="saham-panel-override"
+                class="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:text-accent-hover cursor-pointer py-1"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  class="w-4 h-4 shrink-0 transition-transform duration-150"
+                  :class="overrideTerbuka ? 'rotate-90' : ''"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+                <span>Ubah fee/parameter lanjutan</span>
+              </button>
+
+              <div v-if="!overrideTerbuka" class="flex items-center gap-2 text-xs">
+                <span v-if="adaPeringatanOverride" class="font-semibold text-warning">
+                  Perlu dicek
+                </span>
+                <span v-else-if="jumlahOverrideAktif > 0" class="ledger-num text-text-muted">
+                  {{ jumlahOverrideAktif }} override aktif
+                </span>
+                <span v-else class="text-text-muted">Otomatis dari tarif</span>
+              </div>
+            </div>
+
+            <div
+              v-if="overrideTerbuka"
+              id="saham-panel-override"
+              class="pt-3 border-t border-border/70 grid grid-cols-1 sm:grid-cols-2 gap-4"
+            >
+              <div>
+                <FieldLabel
+                  label="Override Fee Entry (Opsional)"
+                  for-id="saham-fee-entry-override"
+                  keterangan="Biarkan kosong untuk hitung otomatis. Isi angka 0 untuk transaksi tanpa biaya. Nilai dibulatkan ke Rupiah penuh."
+                />
+                <div class="flex">
+                  <input
+                    id="saham-fee-entry-override"
+                    v-model="form.fee_entry_override"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    placeholder="Otomatis dari tarif broker"
+                    :aria-invalid="harusTampilError('fee_entry_override') ? 'true' : undefined"
+                    @blur="touched.fee_entry_override = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('fee_entry_override')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(false, 'fee_entry_override')"
+                  >
+                    IDR
+                  </span>
+                </div>
+                <p v-if="harusTampilError('fee_entry_override')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.fee_entry_override }}
+                </p>
+                <p
+                  v-else-if="formatPratinjauInputId(form.fee_entry_override, DECIMAL_PLACES.rupiah, 'IDR', { bulatkan: true })"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.fee_entry_override, DECIMAL_PLACES.rupiah, 'IDR', { bulatkan: true }) }}
+                </p>
+                <div class="flex flex-wrap items-center justify-between gap-2 mt-1 text-xs">
+                  <span
+                    v-if="feeEntryOverrideDariLama && !isKosong(form.fee_entry_override)"
+                    class="text-warning"
+                  >
+                    Mempertahankan fee tersimpan
+                  </span>
+                  <span v-else class="text-text-muted">
+                    {{ isKosong(form.fee_entry_override) ? 'Mode otomatis' : 'Override aktif' }}
+                  </span>
+                  <button
+                    v-if="!isKosong(form.fee_entry_override)"
+                    type="button"
+                    @click="resetOverrideFeeEntry"
+                    class="font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                  >
+                    Reset ke otomatis
+                  </button>
+                </div>
+                <p v-if="peringatanOverrideEntry" class="text-xs text-warning mt-1">
+                  {{ peringatanOverrideEntry }}
+                </p>
+              </div>
+
+              <div>
+                <FieldLabel
+                  label="Override Fee Exit (Opsional)"
+                  for-id="saham-fee-exit-override"
+                  keterangan="Berlaku saat status Closed. Kosongkan untuk menghitung otomatis komisi jual (dengan fee minimum) ditambah pajak jual."
+                />
+                <div class="flex">
+                  <input
+                    id="saham-fee-exit-override"
+                    v-model="form.fee_exit_override"
+                    type="number"
+                    step="any"
+                    inputmode="decimal"
+                    :disabled="!isStatusClosed"
+                    :placeholder="isStatusClosed ? 'Otomatis dari tarif broker' : 'Tidak berlaku saat Open'"
+                    :aria-invalid="harusTampilError('fee_exit_override') ? 'true' : undefined"
+                    @blur="touched.fee_exit_override = true"
+                    :class="['ledger-input ledger-num rounded-r-none flex-1 min-w-0 relative focus:z-10', kelasInput('fee_exit_override')]"
+                  />
+                  <span
+                    class="inline-flex items-center px-2.5 border border-l-0 rounded-r-control text-[11px] font-mono font-semibold shrink-0"
+                    :class="kelasBadgeUnit(!isStatusClosed, 'fee_exit_override')"
+                  >
+                    IDR
+                  </span>
+                </div>
+                <p v-if="harusTampilError('fee_exit_override')" class="text-xs text-loss mt-1">
+                  {{ errorPerField.fee_exit_override }}
+                </p>
+                <p
+                  v-else-if="isStatusClosed && formatPratinjauInputId(form.fee_exit_override, DECIMAL_PLACES.rupiah, 'IDR', { bulatkan: true })"
+                  class="text-xs ledger-num text-text mt-1"
+                >
+                  <span class="font-sans text-text-muted">Bacaan: </span>{{ formatPratinjauInputId(form.fee_exit_override, DECIMAL_PLACES.rupiah, 'IDR', { bulatkan: true }) }}
+                </p>
+                <div class="flex flex-wrap items-center justify-between gap-2 mt-1 text-xs">
+                  <span
+                    v-if="isStatusClosed && feeExitOverrideDariLama && !isKosong(form.fee_exit_override)"
+                    class="text-warning"
+                  >
+                    Mempertahankan fee tersimpan
+                  </span>
+                  <span v-else class="text-text-muted">
+                    {{ !isStatusClosed ? 'Non-aktif (Open)' : isKosong(form.fee_exit_override) ? 'Mode otomatis' : 'Override aktif' }}
+                  </span>
+                  <button
+                    v-if="isStatusClosed && !isKosong(form.fee_exit_override)"
+                    type="button"
+                    @click="resetOverrideFeeExit"
+                    class="font-semibold text-accent hover:text-accent-hover hover:underline cursor-pointer"
+                  >
+                    Reset ke otomatis
+                  </button>
+                </div>
+                <p v-if="peringatanOverrideExit" class="text-xs text-warning mt-1">
+                  {{ peringatanOverrideExit }}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Seksi 4: Catatan Strategi -->
+        <section class="p-5 space-y-1.5" aria-labelledby="saham-seksi-catatan">
+          <h2 id="saham-seksi-catatan" class="sr-only">Catatan Strategi</h2>
+          <FieldLabel
+            label="Catatan Strategi (Opsional)"
+            for-id="saham-catatan"
+            keterangan="Dokumentasikan alasan masuk posisi, konteks sentimen pasar, maupun evaluasi psikologis eksekusi."
+          />
+          <textarea
+            id="saham-catatan"
+            v-model="form.catatan"
+            rows="3"
+            placeholder="Alasan masuk posisi, kondisi pasar, atau catatan evaluasi..."
+            class="ledger-input resize-y"
+          ></textarea>
+        </section>
+      </div>
+
+      <!-- Kolom kanan: ringkasan kalkulasi real-time (sticky di desktop), banner status, dan tombol simpan -->
+      <aside aria-label="Ringkasan kalkulasi dan simpan" class="space-y-4 lg:sticky lg:top-[7rem]">
+        <div class="ledger-panel overflow-hidden">
+          <div class="px-5 py-3 bg-surface-subtle/70 border-b border-border flex items-center justify-between gap-2">
+            <h2 class="text-[0.8125rem] font-semibold text-text">Ringkasan Kalkulasi</h2>
+            <span class="text-[11px] font-mono text-text-muted">IDR</span>
+          </div>
+
+          <!-- Estimasi Profit / Loss Bersih (Net) -->
+          <div class="px-5 py-4 border-b border-border space-y-2">
+            <p class="ledger-label">Estimasi Profit / Loss Bersih</p>
+            <p
+              class="text-[1.5rem] font-semibold leading-tight tracking-[-0.01em] ledger-num"
+              :class="
+                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
+                  ? kelasWarnaNominal(previewKalkulasi.hasil.profit_loss_nominal)
+                  : 'text-text-muted'
+              "
+            >
+              {{
+                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
+                  ? formatMataUangBertanda(previewKalkulasi.hasil.profit_loss_nominal, 'IDR')
+                  : '-'
+              }}
+            </p>
+
+            <div
+              v-if="previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'"
+              class="flex flex-wrap items-center gap-2 text-xs ledger-num"
+            >
+              <span
+                class="px-1.5 py-0.5 rounded-badge font-semibold"
+                :class="
+                  previewKalkulasi.hasil.profit_loss_persen > 0
+                    ? 'bg-profit-soft text-profit'
+                    : previewKalkulasi.hasil.profit_loss_persen < 0
+                      ? 'bg-loss-soft text-loss'
+                      : 'bg-surface-subtle text-text'
+                "
+              >
+                {{ formatPersenBertanda(previewKalkulasi.hasil.profit_loss_persen) }}
               </span>
             </div>
-            <button
-              v-if="sumberTarif === 'snapshot' && configAktifBrokerSaatIni"
-              type="button"
-              @click="terapkanTarifBrokerSaatIni"
-              class="text-[11px] font-semibold text-[#06B6D4] hover:underline"
-            >
-              Terapkan Tarif Broker Saat Ini
-            </button>
+
+            <p class="text-xs text-text-muted leading-relaxed">
+              {{
+                isStatusClosed
+                  ? 'Selisih harga exit dan entry dikali lembar dikurangi fee entry dan fee exit.'
+                  : 'Posisi Open belum menghitung Profit/Loss hingga transaksi ditutup.'
+              }}
+            </p>
           </div>
 
-          <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
-            <div>
-              <dt class="text-[#94A3B8]">Fee Beli</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">{{ tarifAktif.fee_entry_rate }}%</dd>
+          <!-- Rincian angka hasil hitung -->
+          <dl class="px-5 divide-y divide-border/70 text-[0.8125rem]">
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="Modal Posisi"
+                  keterangan="Lot x 100 lembar x harga entry (sebelum biaya transaksi beli)."
+                />
+              </dt>
+              <dd class="text-right shrink-0">
+                <span class="block ledger-num font-semibold text-text">
+                  {{ previewKalkulasi.hasil ? formatMataUang(previewKalkulasi.hasil.modal_posisi, 'IDR') : '-' }}
+                </span>
+                <span v-if="jumlahLembarTampilan" class="block text-[11px] ledger-num text-text-muted mt-0.5">
+                  {{ jumlahLembarTampilan }}
+                </span>
+              </dd>
             </div>
-            <div>
-              <dt class="text-[#94A3B8]">Fee Jual</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">{{ tarifAktif.fee_exit_rate }}%</dd>
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="Fee Entry"
+                  keterangan="Total biaya beli yang langsung mengurangi saldo terealisasi saat posisi dibuka."
+                />
+              </dt>
+              <dd class="ledger-num font-medium text-text text-right shrink-0">
+                {{ previewKalkulasi.hasil ? formatMataUang(previewKalkulasi.hasil.fee_entry, 'IDR') : '-' }}
+              </dd>
             </div>
-            <div>
-              <dt class="text-[#94A3B8]">Pajak Jual (PPh)</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">{{ tarifAktif.pajak_jual_persen }}%</dd>
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="Fee Exit"
+                  keterangan="Total biaya jual (komisi sekuritas setelah fee minimum ditambah pajak jual/PPh final). Hanya tersimpan sebagai total fee_exit di Sheet."
+                />
+              </dt>
+              <dd class="text-right shrink-0">
+                <span class="block ledger-num font-medium text-text">
+                  {{
+                    previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
+                      ? formatMataUang(previewKalkulasi.hasil.fee_exit, 'IDR')
+                      : '-'
+                  }}
+                </span>
+                <span
+                  v-if="
+                    previewKalkulasi.hasil &&
+                    previewKalkulasi.hasil.status === 'Closed' &&
+                    previewKalkulasi.hasil.komisi_jual !== null
+                  "
+                  class="block text-[11px] ledger-num text-text-muted mt-0.5"
+                >
+                  Komisi {{ formatMataUang(previewKalkulasi.hasil.komisi_jual, 'IDR') }} + Pajak {{ formatMataUang(previewKalkulasi.hasil.pajak_jual, 'IDR') }}
+                </span>
+              </dd>
             </div>
-            <div>
-              <dt class="text-[#94A3B8]">Komisi Minimum</dt>
-              <dd class="font-mono text-[#F8FAFC] mt-0.5">
-                {{ formatMataUang(tarifAktif.fee_min, 'IDR') }}
+
+            <div class="py-2.5 flex items-start justify-between gap-3">
+              <dt class="flex-1 min-w-0">
+                <FieldLabel
+                  label="RRR"
+                  keterangan="Perbandingan potensi imbal hasil terhadap risiko. Bernilai 0 pada skenario trailing stop, breakeven, atau target terbalik."
+                />
+              </dt>
+              <dd class="ledger-num font-semibold text-text text-right shrink-0">
+                {{ previewKalkulasi.hasil ? `1 : ${previewKalkulasi.hasil.risk_reward_ratio}` : '-' }}
               </dd>
             </div>
           </dl>
 
-          <p v-if="sumberTarif === 'snapshot'" class="text-[11px] text-[#94A3B8]">
-            Menggunakan snapshot tarif historis transaksi tersimpan. Komisi minimum tidak tersimpan di riwayat Sheet sehingga dianggap Rp0 apabila dihitung ulang.
+          <p
+            v-if="adaSelisihPembulatanFeeExit"
+            class="px-5 py-3 bg-row-zebra/60 border-t border-border/70 text-xs text-text-muted leading-relaxed"
+          >
+            Catatan pembulatan: komisi jual dan pajak jual dibulatkan masing-masing untuk rincian tampilan, sedangkan total fee exit dibulatkan dari jumlah mentahnya sehingga dapat berselisih Rp1.
           </p>
-          <p v-else-if="sumberTarif === 'manual' && form.broker.trim()" class="text-[11px] text-[#94A3B8]">
-            Broker belum memiliki konfigurasi aktif di tab Konfigurasi_Fee. Tarif otomatis dianggap 0%; isi override manual di bawah bila diperlukan.
-          </p>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#1E293B]">
-            <div>
-              <FieldLabel
-                label="Override Fee Entry (Opsional, IDR)"
-                for-id="saham-fee-entry-override"
-                keterangan="Biarkan kosong untuk hitung otomatis. Isi angka 0 untuk transaksi tanpa biaya. Nilai dibulatkan ke Rupiah penuh."
-              />
-              <input
-                id="saham-fee-entry-override"
-                v-model="form.fee_entry_override"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                placeholder="Otomatis dari tarif broker"
-                @blur="touched.fee_entry_override = true"
-                :class="kelasInput('fee_entry_override')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition"
-              />
-              <div class="flex flex-wrap items-center justify-between gap-2 mt-1">
-                <span v-if="harusTampilError('fee_entry_override')" class="text-[11px] text-[#EF4444]">
-                  {{ errorPerField.fee_entry_override }}
-                </span>
-                <span v-else-if="feeEntryOverrideDariLama && !isKosong(form.fee_entry_override)" class="text-[11px] text-[#F59E0B]">
-                  Mempertahankan fee tersimpan
-                </span>
-                <span v-else class="text-[11px] text-[#94A3B8]">
-                  {{ isKosong(form.fee_entry_override) ? 'Mode otomatis' : 'Override aktif' }}
-                </span>
-                <button
-                  v-if="!isKosong(form.fee_entry_override)"
-                  type="button"
-                  @click="resetOverrideFeeEntry"
-                  class="text-[11px] text-[#06B6D4] hover:underline"
-                >
-                  Reset ke otomatis
-                </button>
-              </div>
-              <p v-if="peringatanOverrideEntry" class="text-[11px] text-[#F59E0B] mt-1">
-                {{ peringatanOverrideEntry }}
-              </p>
-            </div>
-
-            <div>
-              <FieldLabel
-                label="Override Fee Exit (Opsional, IDR)"
-                for-id="saham-fee-exit-override"
-                keterangan="Berlaku saat status Closed. Kosongkan untuk menghitung otomatis komisi jual (dengan fee minimum) ditambah pajak jual."
-              />
-              <input
-                id="saham-fee-exit-override"
-                v-model="form.fee_exit_override"
-                type="number"
-                step="any"
-                inputmode="decimal"
-                :disabled="!isStatusClosed"
-                :placeholder="isStatusClosed ? 'Otomatis dari tarif broker' : 'Tidak berlaku saat Open'"
-                @blur="touched.fee_exit_override = true"
-                :class="kelasInput('fee_exit_override')"
-                class="w-full mt-1 bg-[#172033] border rounded-lg px-3 py-2 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 font-mono tabular-nums focus:outline-none focus:ring-1 transition disabled:opacity-50 disabled:cursor-not-allowed"
-              />
-              <div class="flex flex-wrap items-center justify-between gap-2 mt-1">
-                <span v-if="harusTampilError('fee_exit_override')" class="text-[11px] text-[#EF4444]">
-                  {{ errorPerField.fee_exit_override }}
-                </span>
-                <span
-                  v-else-if="isStatusClosed && feeExitOverrideDariLama && !isKosong(form.fee_exit_override)"
-                  class="text-[11px] text-[#F59E0B]"
-                >
-                  Mempertahankan fee tersimpan
-                </span>
-                <span v-else class="text-[11px] text-[#94A3B8]">
-                  {{ !isStatusClosed ? 'Non-aktif (Open)' : isKosong(form.fee_exit_override) ? 'Mode otomatis' : 'Override aktif' }}
-                </span>
-                <button
-                  v-if="isStatusClosed && !isKosong(form.fee_exit_override)"
-                  type="button"
-                  @click="resetOverrideFeeExit"
-                  class="text-[11px] text-[#06B6D4] hover:underline"
-                >
-                  Reset ke otomatis
-                </button>
-              </div>
-              <p v-if="peringatanOverrideExit" class="text-[11px] text-[#F59E0B] mt-1">
-                {{ peringatanOverrideExit }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Seksi 4: Panel Preview Kalkulasi Real-Time -->
-      <div class="bg-[#0B1120] p-4 rounded-lg border border-[#1E293B] space-y-4">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Modal Posisi"
-              keterangan="Lot x 100 lembar x harga entry (sebelum biaya transaksi beli)."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F8FAFC] mt-1">
-              {{ previewKalkulasi.hasil ? formatMataUang(previewKalkulasi.hasil.modal_posisi, 'IDR') : '-' }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Fee Entry"
-              keterangan="Total biaya beli yang langsung mengurangi saldo terealisasi saat posisi dibuka."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F59E0B] mt-1">
-              {{ previewKalkulasi.hasil ? formatMataUang(previewKalkulasi.hasil.fee_entry, 'IDR') : '-' }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Fee Exit"
-              keterangan="Total biaya jual (komisi sekuritas setelah fee minimum ditambah pajak jual/PPh final). Hanya tersimpan sebagai total fee_exit di Sheet."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#F59E0B] mt-1">
-              {{
-                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
-                  ? formatMataUang(previewKalkulasi.hasil.fee_exit, 'IDR')
-                  : '-'
-              }}
-            </p>
-            <p
-              v-if="
-                previewKalkulasi.hasil &&
-                previewKalkulasi.hasil.status === 'Closed' &&
-                previewKalkulasi.hasil.komisi_jual !== null
-              "
-              class="text-[10px] text-[#94A3B8] font-mono mt-1"
-            >
-              Komisi {{ formatMataUang(previewKalkulasi.hasil.komisi_jual, 'IDR') }} + Pajak {{ formatMataUang(previewKalkulasi.hasil.pajak_jual, 'IDR') }}
-            </p>
-          </div>
-
-          <div class="bg-[#172033] border border-[#1E293B] rounded-lg p-3">
-            <FieldLabel
-              label="Risk to Reward Ratio"
-              keterangan="Perbandingan potensi imbal hasil terhadap risiko. Bernilai 0 pada skenario trailing stop, breakeven, atau target terbalik."
-            />
-            <p class="font-mono font-bold text-sm tabular-nums text-[#06B6D4] mt-1">
-              {{ previewKalkulasi.hasil ? `1 : ${previewKalkulasi.hasil.risk_reward_ratio}` : '-' }}
-            </p>
-          </div>
         </div>
 
-        <p v-if="adaSelisihPembulatanFeeExit" class="text-[11px] text-[#94A3B8]">
-          Catatan pembulatan: komisi jual dan pajak jual dibulatkan masing-masing untuk rincian tampilan, sedangkan total fee exit dibulatkan dari jumlah mentahnya sehingga dapat berselisih Rp1.
-        </p>
-
-        <!-- Ringkasan Estimasi Profit / Loss Nominal + Persen -->
+        <!-- Peringatan non-pemblokir SL/TP -->
         <div
-          class="px-4 py-3 bg-[#172033] border rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition"
-          :class="[
-            !previewKalkulasi.hasil || previewKalkulasi.hasil.status !== 'Closed'
-              ? 'border-[#1E293B]'
-              : previewKalkulasi.hasil.profit_loss_nominal >= 0
-                ? 'border-[#22C55E]/30 bg-[#22C55E]/5'
-                : 'border-[#EF4444]/30 bg-[#EF4444]/5',
-          ]"
+          v-if="previewKalkulasi.peringatan.length > 0"
+          role="status"
+          class="ledger-banner ledger-banner-warning space-y-1"
         >
-          <div>
-            <p class="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Estimasi Profit / Loss Bersih (Net)
-            </p>
-            <p class="text-[11px] text-[#94A3B8]">
-              {{
-                isStatusClosed
-                  ? 'Selisih harga exit dan entry dikali lembar dikurangi fee entry dan fee exit'
-                  : 'Posisi Open belum menghitung Profit/Loss hingga transaksi ditutup'
-              }}
-            </p>
-          </div>
-          <div class="flex items-baseline gap-2.5 font-mono tabular-nums">
-            <span
-              class="text-lg font-bold"
-              :class="[
-                !previewKalkulasi.hasil || previewKalkulasi.hasil.status !== 'Closed'
-                  ? 'text-[#94A3B8]'
-                  : previewKalkulasi.hasil.profit_loss_nominal >= 0
-                    ? 'text-[#22C55E]'
-                    : 'text-[#EF4444]',
-              ]"
-            >
-              {{
-                previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'
-                  ? formatMataUang(previewKalkulasi.hasil.profit_loss_nominal, 'IDR')
-                  : '-'
-              }}
-            </span>
-            <span
-              v-if="previewKalkulasi.hasil && previewKalkulasi.hasil.status === 'Closed'"
-              class="px-2 py-0.5 rounded text-xs font-semibold"
-              :class="
-                previewKalkulasi.hasil.profit_loss_persen >= 0
-                  ? 'bg-[#22C55E]/15 text-[#22C55E]'
-                  : 'bg-[#EF4444]/15 text-[#EF4444]'
-              "
-            >
-              {{ previewKalkulasi.hasil.profit_loss_persen > 0 ? '+' : '' }}{{ previewKalkulasi.hasil.profit_loss_persen.toFixed(2) }}%
-            </span>
-          </div>
+          <p class="font-semibold">
+            Peringatan Stop Loss / Take Profit (tetap dapat disimpan):
+          </p>
+          <ul class="text-xs list-disc list-inside space-y-0.5">
+            <li v-for="pesan in previewKalkulasi.peringatan" :key="pesan">{{ pesan }}</li>
+          </ul>
         </div>
-      </div>
 
-      <!-- Peringatan Non-Pemblokir SL/TP -->
-      <div
-        v-if="previewKalkulasi.peringatan.length > 0"
-        class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-lg space-y-1"
-      >
-        <p class="text-xs font-semibold text-[#F59E0B]">
-          Peringatan Stop Loss / Take Profit (transaksi tetap dapat disimpan):
-        </p>
-        <ul class="text-xs text-[#F59E0B]/90 list-disc list-inside space-y-0.5">
-          <li v-for="pesan in previewKalkulasi.peringatan" :key="pesan">{{ pesan }}</li>
-        </ul>
-      </div>
+        <!-- Banner error simpan -->
+        <div v-if="pesanErrorForm" role="alert" class="ledger-banner ledger-banner-error">
+          {{ pesanErrorForm }}
+        </div>
 
-      <!-- Catatan Strategi -->
-      <div>
-        <FieldLabel
-          label="Catatan Strategi (Opsional)"
-          for-id="saham-catatan"
-          keterangan="Dokumentasikan alasan masuk posisi, konteks sentimen pasar, maupun evaluasi psikologis eksekusi."
-        />
-        <textarea
-          id="saham-catatan"
-          v-model="form.catatan"
-          rows="3"
-          placeholder="Alasan masuk posisi, kondisi pasar, atau catatan evaluasi..."
-          class="w-full mt-1 bg-[#0B1120] border border-[#1E293B] rounded-lg p-3 text-sm text-[#F8FAFC] placeholder-[#94A3B8]/40 focus:outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition"
-        ></textarea>
-      </div>
+        <!-- Banner sukses simpan -->
+        <div v-if="pesanSukses" role="status" class="ledger-banner ledger-banner-success space-y-1.5">
+          <p class="font-semibold">{{ pesanSukses }}</p>
+          <RouterLink
+            :to="{ path: '/saham/dashboard' }"
+            class="inline-block text-xs font-semibold underline hover:text-accent"
+          >
+            Lihat Dashboard
+          </RouterLink>
+        </div>
 
-      <div
-        v-if="pesanErrorForm"
-        class="p-3 bg-[#EF4444]/10 border border-[#EF4444]/25 rounded-lg text-xs text-[#EF4444]"
-      >
-        {{ pesanErrorForm }}
-      </div>
+        <!-- Tombol aksi -->
+        <div class="space-y-2">
+          <button
+            type="submit"
+            :disabled="sahamStore.sedangMenyimpan"
+            class="ledger-btn ledger-btn-primary w-full min-h-[2.625rem]"
+          >
+            <span
+              v-if="sahamStore.sedangMenyimpan"
+              class="animate-spin h-4 w-4 border-2 border-surface border-t-transparent rounded-full"
+              aria-hidden="true"
+            ></span>
+            <span>
+              {{
+                sahamStore.sedangMenyimpan
+                  ? 'Menyimpan...'
+                  : isModeEdit
+                    ? 'Simpan Perubahan'
+                    : 'Simpan Transaksi'
+              }}
+            </span>
+          </button>
 
-      <div
-        v-if="pesanSukses"
-        class="p-3 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-lg text-xs text-[#22C55E] font-semibold"
-      >
-        {{ pesanSukses }}
-      </div>
-
-      <!-- Tombol Aksi -->
-      <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3">
-        <button
-          v-if="isModeEdit"
-          type="button"
-          @click="batalEdit"
-          class="px-4 py-2.5 rounded-lg text-sm font-semibold bg-[#0B1120] border border-[#1E293B] text-[#94A3B8] hover:text-[#F8FAFC] transition"
-        >
-          Batal
-        </button>
-        <button
-          type="submit"
-          :disabled="sahamStore.sedangMenyimpan"
-          class="px-6 py-2.5 bg-[#6366F1] hover:bg-[#6366F1]/90 text-white font-semibold rounded-lg text-sm transition shadow-lg shadow-[#6366F1]/20 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none flex items-center justify-center gap-2"
-        >
-          <span
-            v-if="sahamStore.sedangMenyimpan"
-            class="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"
-          ></span>
-          <span>
-            {{
-              sahamStore.sedangMenyimpan
-                ? 'Menyimpan...'
-                : isModeEdit
-                  ? 'Simpan Perubahan'
-                  : 'Simpan Transaksi'
-            }}
-          </span>
-        </button>
-      </div>
+          <button
+            v-if="isModeEdit"
+            type="button"
+            @click="batalEdit"
+            class="ledger-btn ledger-btn-secondary w-full"
+          >
+            Batal
+          </button>
+        </div>
+      </aside>
     </form>
-  </div>
+  </main>
 </template>
