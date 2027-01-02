@@ -22,11 +22,6 @@ onBeforeUnmount(() => {
   resetUnauthorizedHandler()
 })
 
-/**
- * Mengalihkan pengguna ke halaman login secara terpusat baik akibat logout
- * manual maupun respons 401 reaktif (L7). Memakai router.replace agar rute
- * yang sudah kehilangan sesi tidak tertinggal pada riwayat browser.
- */
 watch(
   [() => authStore.isAuthenticated, () => authStore.sesiKadaluarsa],
   ([sudahLogin]) => {
@@ -38,11 +33,11 @@ watch(
 </script>
 
 <template>
-  <!-- Main Root Wrapper Terminal -->
-  <div class="min-h-screen bg-[#0B1120] text-[#F8FAFC] font-sans selection:bg-[#6366F1]/30 selection:text-[#F8FAFC] antialiased">
+  <!-- Pembungkus utama aplikasi bergaya buku besar kertas hangat -->
+  <div class="min-h-screen bg-canvas text-text font-sans selection:bg-accent-soft selection:text-accent antialiased">
     <NavBar v-if="route.meta.butuhAuth" />
 
-    <!-- Router View dengan Transisi Halaman Halus -->
+    <!-- Router view dengan transisi perpindahan halaman halus -->
     <router-view v-slot="{ Component }">
       <transition name="page-fade" mode="out-in">
         <component :is="Component" />
@@ -52,26 +47,31 @@ watch(
 </template>
 
 <style>
-/* Kustomisasi Scrollbar Tema Dark Financial */
+/* Scrollbar tipis selaras dengan kanvas kertas hangat */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) var(--color-canvas);
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0B1120;
+  background: var(--color-canvas);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1E293B;
-  border-radius: 4px;
+  background: var(--color-border-strong);
+  border-radius: var(--radius-control);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #6366F1;
+  background: var(--color-accent);
 }
 
-/* Transisi Perpindahan Halaman */
+/* Transisi perpindahan halaman */
 .page-fade-enter-active,
 .page-fade-leave-active {
   transition: opacity 0.15s ease-in-out;
@@ -80,5 +80,12 @@ watch(
 .page-fade-enter-from,
 .page-fade-leave-to {
   opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-enter-active,
+  .page-fade-leave-active {
+    transition: none;
+  }
 }
 </style>

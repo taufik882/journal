@@ -3,5 +3,7 @@ import LoginGate from '@/components/common/LoginGate.vue'
 </script>
 
 <template>
-  <LoginGate />
+  <main>
+    <LoginGate />
+  </main>
 </template>
